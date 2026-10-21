@@ -125,11 +125,21 @@ message(STATUS "ENABLE_IFS_INTERFACE: ${ENABLE_IFS_INTERFACE}")
 #     reads (read_2ddata_on_grid_NetCDF_r8) and pass through WP copies in the
 #     restart (def_bio_node_var).
 #
+# The IFS interface (ENABLE_IFS_INTERFACE) is single-precision-safe as well:
+#
+#   * ifs_interface/ is explicit in every real kind. The exchange with the
+#     IFS stays real64 (wpIFS, scripdp); only the pointers into FESOM's own
+#     arrays, and the vector rotation done in place on them, follow WP. The
+#     interpolation (ifs_modules.F90) used to declare four buffers as
+#     default REAL and send them as mpi_double_precision, which relied on
+#     -r8. All five files now compile to identical machine code with -r4
+#     and -r8, so nothing there depends on the default real kind.
+#
 # The other coupled modes are NOT yet converted and stay refused:
 #   * FESOM_COUPLED without OIFS (OASIS/ECHAM) -- net_rec_from_atm's raw
 #     double exchange IS reached and is still typed to WP; needs the partner
 #     precision reconciled.
-#   * USE_YAC (cpl_yac_driver.F90) and ENABLE_IFS_INTERFACE -- untouched.
+#   * USE_YAC (cpl_yac_driver.F90) -- untouched.
 #
 # Set FESOM_ALLOW_SINGLE_PRECISION_COUPLED=ON to override the refusal for the
 # modes below (intended for developing those fixes, not for production).
@@ -146,17 +156,14 @@ if(USE_SINGLE_PRECISION AND NOT FESOM_ALLOW_SINGLE_PRECISION_COUPLED)
    if(USE_YAC)
       list(APPEND _fesom_sp_coupled_modes "USE_YAC (YAC)")
    endif()
-   if(ENABLE_IFS_INTERFACE)
-      list(APPEND _fesom_sp_coupled_modes "ENABLE_IFS_INTERFACE (IFS interface)")
-   endif()
    if(_fesom_sp_coupled_modes)
       string(REPLACE ";" ", " _fesom_sp_coupled_modes "${_fesom_sp_coupled_modes}")
       message(FATAL_ERROR
          "USE_SINGLE_PRECISION=ON is not yet supported together with: ${_fesom_sp_coupled_modes}.\n"
          "These coupling paths still pass MPI_DOUBLE_PRECISION for real(kind=WP) "
          "buffers (or have not been reviewed), which corrupts memory when WP is "
-         "real32. OIFS-via-OASIS coupling (OIFS_COUPLED) and REcoM (RECOM_COUPLED) "
-         "have been converted and are allowed.\n"
+         "real32. OIFS-via-OASIS coupling (OIFS_COUPLED), REcoM (RECOM_COUPLED), "
+         "and the IFS interface (ENABLE_IFS_INTERFACE) have been converted and are allowed.\n"
          "Build these configurations in double precision (USE_SINGLE_PRECISION=OFF), "
          "or set FESOM_ALLOW_SINGLE_PRECISION_COUPLED=ON if you are developing the fix.")
    endif()
