@@ -329,7 +329,7 @@ end do
 
  if (mod(istep_end_synced,icb_outfreq)==0 .AND. .not.ascii_out) then
 
-   if (mype==0) call write_buoy_props_netcdf(partit)
+   if (mype==0 .AND. ib_num > 0) call write_buoy_props_netcdf(partit, istep)
        
    ! all PEs: set back to zero for next round
    bvl_mean=0.0
@@ -711,6 +711,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
         end do
         lon_deg   = old_lon/rad + s_in*dlon_p
         lat_deg   = old_lat/rad + s_in*dlat_p
+        lon_deg   = modulo(lon_deg + 180.0, 360.0) - 180.0
         lon_rad   = lon_deg*rad
         lat_rad   = lat_deg*rad
         u_ib      = 0.0
@@ -1151,6 +1152,9 @@ subroutine trajectory( lon_rad,lat_rad, old_u,old_v, new_u,new_v, &
  lon_rad = lon_rad + (0.5*(deltax1 + deltax2) / (r_earth*cos_lat_safe) )
  lat_rad = lat_rad + (0.5*(deltay1 + deltay2) /  r_earth )
  lat_rad = max(-lat_rad_max, min(lat_rad_max, lat_rad))
+ ! wrap longitude to (-pi,pi] (main 8ddb2928): locbafu_2D corrects at most one
+ ! 360 deg offset, and a berg can lap Antarctica in a few decades
+ lon_rad = modulo(lon_rad + pi, 2.0*pi) - pi
  lon_deg=lon_rad/rad
  lat_deg=lat_rad/rad
    
@@ -1389,7 +1393,7 @@ type(t_partit), intent(inout), target :: partit
   write(*,*) 'read iceberg restart file'
 
   !if(.NOT.ascii_out) call determine_save_count ! computed from existing records in netcdf file
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
   !call init_icebergs_with_icesheet ! all PEs read LON,LAT,LENGTH from files
 
   !write(*,*) '*************************************************************'
@@ -1399,7 +1403,7 @@ type(t_partit), intent(inout), target :: partit
   if(mype==0) then
   write(*,*) 'no iceberg restart'
 
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
 
   end if
 
@@ -1466,7 +1470,7 @@ type(t_partit), intent(inout), target :: partit
   write(*,*) 'read iceberg restart file'
 
   !if(.NOT.ascii_out) call determine_save_count ! computed from existing records in netcdf file
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
   end if
   call init_icebergs_with_icesheet
   !write(*,*) 'initialized positions and length/width from file'
@@ -1476,7 +1480,7 @@ type(t_partit), intent(inout), target :: partit
   if(mype==0) then
   write(*,*) 'no iceberg restart'
 
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
 
   end if
 
@@ -2149,7 +2153,7 @@ end subroutine init_buoy_output
 
 !=============================================================================================
 
-subroutine write_buoy_props_netcdf(partit)
+subroutine write_buoy_props_netcdf(partit, istep)
   ! write output file for buoys/icebergs for current time step
   ! written by Madlen Kimmritz, 25.07.2015
   ! reviewed by T. Rackow, 17.08.2015
@@ -2164,7 +2168,8 @@ subroutine write_buoy_props_netcdf(partit)
 
 #include "netcdf.inc" 
 
-  integer                   :: status,ncid, istep
+  integer, intent(in)       :: istep
+  integer                   :: status,ncid
   integer                   :: dimid_ib, dimid_rec, dimids(2)
   integer                   :: time_varid, iter_varid
   integer                   :: lonrad_id, latrad_id, londeg_id, latdeg_id
@@ -2183,8 +2188,6 @@ type(t_partit), intent(inout), target :: partit
   
   if (mype==0) then 
 
-! kh 16.03.21 ?! istep is not initialized, intitialize to 0 here
-     istep = 0
      sec_in_year=dt*istep
 
     ! open files
