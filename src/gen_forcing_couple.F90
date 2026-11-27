@@ -644,10 +644,6 @@ subroutine update_atm_forcing(istep, ice, tracers, dynamics, partit, mesh)
                 v_wind(:)                     = exchange(:)        ! meridional wind
              end if
 #endif !   oifs
-             mask=1
-             if (use_icebergs.and.lwiso) then    
-                 call force_flux_consv(v_wind, mask, i, 0, action, partit, mesh)
-             end if
          end if
 
 #ifdef VERBOSE

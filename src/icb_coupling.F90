@@ -62,17 +62,12 @@ type(t_partit), intent(inout), target :: partit
 #include "associate_part_ass.h"
 #include "associate_mesh_ass.h"
 
-<<<<<<< HEAD
     ! Also guard localelement: when an iceberg crosses a PE boundary during
     ! iceberg_step1, i_have_element can remain .true. while local_idx_of()
     ! returned 0 for the new element.  elem2d_nodes(i, 0) is an out-of-bounds
     ! read that produces a garbage node index and may divide by zero area -> NaN.
     if(i_have_element .and. localelement > 0) then
         dz = 0.0
-=======
-    if(i_have_element) then                                     ! PE has iceberg
-        dz = 0.0                                                ! vertical distance over which heat flux is applied 
->>>>>>> 2.7.7
         allocate(tot_area_nods_in_ib_elem(mesh%nl))
 
         num_ib_nods_in_ib_elem=0                                ! number of nodes in this element ???
@@ -112,19 +107,12 @@ type(t_partit), intent(inout), target :: partit
             ! ... directly below the iceberg or at iceberg base
             ! -------------------------------------------------------------------
 
-<<<<<<< HEAD
             if (iceberg_node<=mydim_nod2d) then
                 ib_nods_in_ib_elem(i)           = iceberg_node
                 num_ib_nods_in_ib_elem          = num_ib_nods_in_ib_elem + 1
                 ! areasvol, not area: the ocean takes water_flux*areasvol(ulevel) (oce_ale),
                 ! and next to a cavity area(1,n) is smaller than areasvol(1,n)
                 tot_area_nods_in_ib_elem        = tot_area_nods_in_ib_elem + mesh%areasvol(:,iceberg_node)
-=======
-            if (iceberg_node<=mydim_nod2d) then                                 ! if iceberg node on PE ...
-                ib_nods_in_ib_elem(i)           = iceberg_node                  ! ... add to list ib_nods_in_ib_elem
-                num_ib_nods_in_ib_elem          = num_ib_nods_in_ib_elem + 1    ! ... increase num_ib_nods_in_ib_elem by one
-                tot_area_nods_in_ib_elem        = tot_area_nods_in_ib_elem + mesh%area(:,iceberg_node)  ! increase tot_area_nods_in_ib_elem
->>>>>>> 2.7.7
             else
                 ib_nods_in_ib_elem(i)           = 0                             ! ... otherwise, add zero to list ib_nods_in_ib_elem
             end if
@@ -137,21 +125,14 @@ type(t_partit), intent(inout), target :: partit
         ! loop over (up to three) nodes of iceberg_elem
         do i=1, 3
             iceberg_node=ib_nods_in_ib_elem(i)
-<<<<<<< HEAD
             ! freshwater only on open-ocean nodes (cavity nodes have no surface area)
             if (iceberg_node <= 0) cycle   ! halo node; no short-circuit in Fortran
             if (ulevels_nod2d(iceberg_node) /= 1) cycle
-=======
-
-            ! check if iceberg_nod is in cavity, cycle of .true.
-            if ((ulevels_nod2d(iceberg_node) == 0 ) .or. (use_cavity .and. ulevels_nod2d(iceberg_node) > 1)) cycle
->>>>>>> 2.7.7
 
             ! if iceberg_node in PE, convert freshwater flux to flux density by dividing with tot_area_nods_in_ib_elem ...
             ! ... of upper most level. The total iceberg flux is distributed among up to three nodes and only applied to the ...
             ! ... surface layer.
             if (iceberg_node>0) then
-<<<<<<< HEAD
                 ! Guard: tot_area at level 1 is zero when all element nodes are cavity nodes
                 ! (mesh%areasvol(1,cavity_node)==0), which would give division by zero / NaN.
                 if (tot_area_nods_in_ib_elem(1) > 0.0) then
@@ -164,60 +145,6 @@ type(t_partit), intent(inout), target :: partit
                     if (use_icb_iron) then
                         ibiron(iceberg_node) = ibiron(iceberg_node) - iron_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
                     end if
-=======
-                ibfwbv(iceberg_node) = ibfwbv(iceberg_node) - fwbv_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
-                ibfwb(iceberg_node) = ibfwb(iceberg_node) - fwb_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
-                ibfwl(iceberg_node) = ibfwl(iceberg_node) - fwl_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
-                ibfwe(iceberg_node) = ibfwe(iceberg_node) - fwe_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
-
-                ! loop from surface to level below or at iceberg base
-                do j=1,idx_d(i)
-                    lev_up  = mesh%zbar_3d_n(j, iceberg_node)           ! upper level
-                    if( j==nlevels_nod2D(iceberg_node) ) then           ! if bottom level is reached ...
-                        lev_low = mesh%zbar_n_bot(iceberg_node)         ! ... lower level is set to bottom topography
-                    else
-                        lev_low = mesh%zbar_3d_n(j+1, iceberg_node)     ! ... otherwise, lower level is one level below upper one
-                    end if
-                    dz = abs( lev_low - lev_up )                        ! distance between lower and upper level
-                    
-                    ! check if lower level is below iceberg base and upper level is above iceberg base ...
-                    if( (abs(lev_low)>=abs(depth_ib)) .and. (abs(lev_up)<abs(depth_ib)) ) then 
-                        dz = abs(abs(lev_up) - abs(depth_ib))           ! ... if so, distance dz is calculated as difference ...
-                                                                        ! ... between upper level and iceberg base
-                    end if              
-                  
-                    ! check if iceberg is not yet melted away ...
-                    if( abs(depth_ib) > 0.0 ) then
-
-                        ! ... if so, heat flxues due to iceberg melting applied to layer interface (level) j ...
-                        ! ... is calculated nby weighting the lateral heat fluxes (hfl & hfbv) with the ratio dz/depth_ib ...
-                        ! ... and divided by the tot_area_nods_in_ib_elem of level j.
-                        ibhf_n(j,iceberg_node) = ibhf_n(j,iceberg_node) & 
-                                                    - ((hfbv_flux_ib(ib,j)+hfl_flux_ib(ib,j)) * (dz / abs(depth_ib))) & 
-                                                    / tot_area_nods_in_ib_elem(j)
-                    end if
-                end do
-                
-                ! if idx_d is not only upper most level ...
-                if( idx_d(i) > 1 ) then
-
-                    ! ... assign 50% of basal heat flux to level idx_d, i.e. the level below iceberg base ...
-                    ibhf_n(idx_d(i),iceberg_node) = ibhf_n(idx_d(i),iceberg_node) - 0.5 * hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(idx_d(i))
-                    ! ... and 50% to idx_d-1, i.e. the level above iceberg base
-                    ibhf_n(idx_d(i)-1,iceberg_node) = ibhf_n(idx_d(i)-1,iceberg_node) - 0.5 * hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(idx_d(i)-1)
-                else
-                    
-                    ! ... otherwise (should not happen), assign 100% of basal heat flux to level idx_n, i.e. the surface level
-                    ibhf_n(idx_d(i),iceberg_node) = ibhf_n(idx_d(i),iceberg_node) - hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(idx_d(i))
-                end if
-               
-                ! if iceberg not yet melted away ...
-                if( height_ib_single .ne. 0.0 ) then
-                    
-                    ! ... assign heat flux due to wave erosion to surface level
-                    ibhf_n(1,iceberg_node) = ibhf_n(1,iceberg_node) - hfe_flux_ib(ib) & 
-                            / tot_area_nods_in_ib_elem(1)
->>>>>>> 2.7.7
                 end if
             end if
         end do

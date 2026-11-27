@@ -675,7 +675,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
       lon_rad = old_lon
       lat_rad = old_lat
       t4=MPI_Wtime()
-      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem))
+      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem), ib, iceberg_elem)
       t5=MPI_Wtime()
       call trajectory(lon_rad,lat_rad, new_u_ib,new_v_ib, new_u_ib,new_v_ib, &
 		      lon_deg,lat_deg,old_lon,old_lat, dt*REAL(steps_per_ib_step))
@@ -1823,7 +1823,6 @@ subroutine init_buoy_output(partit)
 !  use iceberg_params, only : file_icb_netcdf, save_count_buoys !ggf in namelist
   implicit none
 
-#include "netcdf.inc" 
   integer                   :: status,ncid
   integer                   :: dimid_ib, dimid_rec, dimids(2)
   integer                   :: time_varid, iter_varid
@@ -1921,16 +1920,16 @@ type(t_partit), intent(inout), target :: partit
   status = nf90_def_var(ncid, 'felem', nf90_double, dimids=dimids, varid=felem_id)
   if (status .ne. nf90_noerr) call handle_err(status, partit)
 
-  status = nf_def_var(ncid, 'grounded', NF_DOUBLE, 2, dimids, grounded_id)
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_def_var(ncid, 'grounded', nf90_double, dimids=dimids, varid=grounded_id)
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
   
   ! Assign long_name and units attributes to variables.
   longname='time' ! use NetCDF Climate and Forecast (CF) Metadata Convention
-  status = nf_PUT_ATT_TEXT(ncid, time_varid, 'long_name', len_trim(longname), trim(longname)) 
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, time_varid, 'long_name', trim(longname)) 
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
   write(att_text, '(a14,I4.4,a1,I2.2,a1,I2.2,a9)') 'seconds since ', yearold, '-', 1, '-', 1, ' 00:00:00'
-  status = nf_PUT_ATT_TEXT(ncid, time_varid, 'units', len_trim(att_text), trim(att_text))
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, time_varid, 'units', trim(att_text))
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
   if (include_fleapyear) then
       att_text='standard'
   else
@@ -2123,10 +2122,10 @@ type(t_partit), intent(inout), target :: partit
 
   ! LA: add felem
   longname='fesom element'
-  status = nf_PUT_ATT_TEXT(ncid, felem_id, 'long_name', len_trim(longname), trim(longname)) 
-  if (status .ne. nf_noerr) call handle_err(status, partit)
-  status = nf_put_att_text(ncid, felem_id, 'units', 0, '')
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, felem_id, 'long_name', trim(longname)) 
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, felem_id, 'units', '')
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
   description=''
   status = nf90_put_att(ncid, felem_id, 'description', trim(description)) 
   if (status .ne. nf90_noerr) call handle_err(status, partit)
@@ -2134,18 +2133,18 @@ type(t_partit), intent(inout), target :: partit
   if (status .ne. nf90_noerr) call handle_err(status, partit)
 
   longname='grounded'
-  status = nf_PUT_ATT_TEXT(ncid, grounded_id, 'long_name', len_trim(longname), trim(longname)) 
-  if (status .ne. nf_noerr) call handle_err(status, partit)
-  status = nf_put_att_text(ncid, grounded_id, 'units', 0, '')
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, grounded_id, 'long_name', trim(longname)) 
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, grounded_id, 'units', '')
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
   description=''
-  status = nf_put_att_text(ncid, grounded_id, 'description', len_trim(description), trim(description)) 
-  if (status .ne. nf_noerr) call handle_err(status, partit)
-  status = nf_PUT_ATT_TEXT(ncid, grounded_id, 'Coordinates', 23, 'pos_lon_deg pos_lat_deg') ! arcGIS 
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, grounded_id, 'description', trim(description)) 
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
+  status = nf90_put_att(ncid, grounded_id, 'Coordinates', 'pos_lon_deg pos_lat_deg') ! arcGIS 
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
   
-  status = nf_enddef(ncid)
-  if (status .ne. nf_noerr) call handle_err(status, partit)
+  status = nf90_enddef(ncid)
+  if (status .ne. nf90_noerr) call handle_err(status, partit)
 
   status = nf90_close(ncid)
   if (status .ne. nf90_noerr) call handle_err(status, partit) 
@@ -2266,13 +2265,14 @@ type(t_partit), intent(inout), target :: partit
      status = nf90_inq_varid(ncid, 'felem', felem_id)
      if (status .ne. nf90_noerr) call handle_err(status, partit) 
 
-     status = nf_inq_varid(ncid, 'grounded', grounded_id)
-     if (status .ne. nf_noerr) call handle_err(status, partit) 
+     status = nf90_inq_varid(ncid, 'grounded', grounded_id)
+     if (status .ne. nf90_noerr) call handle_err(status, partit) 
 
       ! time and iteration
-      status=nf90_put_var(ncid, time_varid, prev_sec_in_year+sec_in_year) 
+      ! at record save_count_buoys: without start, nf90_put_var writes record 1
+      status=nf90_put_var(ncid, time_varid, real(prev_sec_in_year+sec_in_year, 8), start=(/save_count_buoys/))
       if (status .ne. nf90_noerr) call handle_err(status, partit)
-      status=nf90_put_var(ncid, iter_varid, istep)
+      status=nf90_put_var(ncid, iter_varid, istep, start=(/save_count_buoys/))
       if (status .ne. nf90_noerr) call handle_err(status, partit)
 
       !variables
@@ -2334,8 +2334,8 @@ type(t_partit), intent(inout), target :: partit
      status=nf90_put_var(ncid, felem_id, buoy_props(:,13), start=start, count=count) 
      if (status .ne. nf90_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, grounded_id, start, count, buoy_props(:,14)) 
-     if (status .ne. nf_noerr) call handle_err(status, partit)
+     status=nf90_put_var(ncid, grounded_id, buoy_props(:,14), start=start, count=count) 
+     if (status .ne. nf90_noerr) call handle_err(status, partit)
      
      !close file
      status=nf90_close(ncid)
