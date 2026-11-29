@@ -142,6 +142,12 @@ subroutine par_ex(COMM, mype, abort)       ! finalizes MPI
   endif
 #else
   !For ECHAM coupled runs we use the old OASIS nameing scheme (prism / prism_proto)
+  ! An abort must not go through the barriers below: ECHAM never reaches
+  ! them, so the coupled job would hang until its wall-clock limit.
+  if (present(abort)) then
+     if (mype==0) write(*,*) 'Run finished unexpectedly!'
+     call MPI_ABORT(MPI_COMM_WORLD, 1, error)
+  end if
   if (.not. present(abort)) then
      if (mype==0) print *, 'FESOM calls MPI_Barrier before calling prism_terminate'
      call  MPI_Barrier(MPI_COMM_WORLD, error)
