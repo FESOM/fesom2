@@ -675,7 +675,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
       lon_rad = old_lon
       lat_rad = old_lat
       t4=MPI_Wtime()
-      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem))
+      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem), ib, iceberg_elem)
       t5=MPI_Wtime()
       call trajectory(lon_rad,lat_rad, new_u_ib,new_v_ib, new_u_ib,new_v_ib, &
 		      lon_deg,lat_deg,old_lon,old_lat, dt*REAL(steps_per_ib_step))
@@ -1214,14 +1214,16 @@ end subroutine depth_bathy
 !****************************************************************************************************************************
 !****************************************************************************************************************************
 
-subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem)
+subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem, ib, elem_global)
  use iceberg_params, only: coastal_nodes
+ use g_config, only: lverbose_icb
+ 
  implicit none
  
  real, intent(inout) 	:: u, v 	!velocity
  real, intent(in)	:: lon, lat 	!radiant
  integer, intent(in)	:: elem
- 
+ integer, intent(in)    :: ib, elem_global
  integer :: fld_tmp
  integer, dimension(3) :: n
  integer :: node, m, i
@@ -1234,14 +1236,19 @@ type(t_partit), intent(inout), target :: partit
 #include "associate_mesh_def.h"
 #include "associate_part_ass.h"
 #include "associate_mesh_ass.h"
-  
+ 
   if( use_cavity ) then
     !fld_tmp = coastal_nodes(mesh, partit, elem)
     fld_tmp =  count( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
   else
     fld_tmp =  count( (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
   end if
-  
+ 
+  if( lverbose_icb ) then
+    write(*,*) " - running parallel2coast for  IB ",ib," on elem ",elem_global,", fld_tmp=",fld_tmp
+    write(*,*) " - u_old, v_old =",u,v
+  end if
+
   SELECT CASE ( fld_tmp ) !num of coastal points
    CASE (0) !...coastal points: do nothing
     return
@@ -1310,6 +1317,9 @@ type(t_partit), intent(inout), target :: partit
  
  u = velocity(1)
  v = velocity(2)
+  if( lverbose_icb ) then
+    write(*,*) " - u_new, v_new =",u,v
+  end if
 
 end subroutine parallel2coast
 
