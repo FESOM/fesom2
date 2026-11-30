@@ -407,7 +407,7 @@ type(t_partit), intent(inout), target :: partit
       !if( reject_elem(mesh, partit, elem) ) then
        elem=0 !reject element
        i_have_element=.false.
-       write(*,*) 'elem4all: iceberg found in shelf region: elem = 0'
+       !write(*,*) 'elem4all: iceberg found in shelf region: elem = 0'
       else 
        elem=myList_elem2D(elem) !global now
       end if 
