@@ -57,10 +57,6 @@ subroutine prepare_icb2fesom(mesh, partit, ib,i_have_element,localelement,depth_
     integer, dimension(3)   :: idx_d
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
     ! Also guard localelement: when an iceberg crosses a PE boundary during
     ! iceberg_step1, i_have_element can remain .true. while local_idx_of()
@@ -75,16 +71,16 @@ type(t_partit), intent(inout), target :: partit
         idx_d = 0
 
         do i=1,3
-            iceberg_node=elem2d_nodes(i,localelement)
+            iceberg_node=mesh%elem2d_nodes(i,localelement)
 
             ! LOOP: consider all neighboring pairs (n_up,n_low) of 3D nodes
             ! below n2..
             !innerloop: do k=1, nl+1
-            do k=1, nlevels_nod2D(iceberg_node)
+            do k=1, mesh%nlevels_nod2D(iceberg_node)
                 idx_d(i) = k
                 lev_up  = mesh%zbar_3d_n(k, iceberg_node)
 
-                if( k==nlevels_nod2D(iceberg_node) ) then
+                if( k==mesh%nlevels_nod2D(iceberg_node) ) then
                     lev_low = mesh%zbar_n_bot(iceberg_node)
                 else
                     lev_low = mesh%zbar_3d_n(k+1, iceberg_node)
@@ -100,7 +96,7 @@ type(t_partit), intent(inout), target :: partit
                 end if
             end do
 
-            if (iceberg_node<=mydim_nod2d) then
+            if (iceberg_node<=partit%mydim_nod2d) then
                 ib_nods_in_ib_elem(i)           = iceberg_node
                 num_ib_nods_in_ib_elem          = num_ib_nods_in_ib_elem + 1
                 ! areasvol, not area: the ocean takes water_flux*areasvol(ulevel) (oce_ale),
@@ -115,7 +111,7 @@ type(t_partit), intent(inout), target :: partit
             iceberg_node=ib_nods_in_ib_elem(i)
             ! freshwater only on open-ocean nodes (cavity nodes have no surface area)
             if (iceberg_node <= 0) cycle   ! halo node; no short-circuit in Fortran
-            if (ulevels_nod2d(iceberg_node) /= 1) cycle
+            if (mesh%ulevels_nod2d(iceberg_node) /= 1) cycle
 
             if (iceberg_node>0) then
                 ! Guard: tot_area at level 1 is zero when all element nodes are cavity nodes
@@ -161,9 +157,9 @@ contains
         do ii=1,3
             nn = ib_nods_in_ib_elem(ii)
             if (nn <= 0) cycle
-            if (ulevels_nod2d(nn) == 0) cycle
-            if (open_ocean_only .and. ulevels_nod2d(nn) > 1) cycle
-            kk(ii) = max(min(lev(ii), nlevels_nod2D(nn)-1), ulevels_nod2d(nn))
+            if (mesh%ulevels_nod2d(nn) == 0) cycle
+            if (open_ocean_only .and. mesh%ulevels_nod2d(nn) > 1) cycle
+            kk(ii) = max(min(lev(ii), mesh%nlevels_nod2D(nn)-1), mesh%ulevels_nod2d(nn))
             asum = asum + mesh%area(kk(ii), nn)
         end do
         if (asum <= 0.0) return
@@ -193,15 +189,11 @@ subroutine icb2fesom(mesh, partit, ice)
 type(t_ice)   , intent(inout), target :: ice
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
   if (use_cavity) then
 !$OMP PARALLEL DO
-    do n=1, myDim_nod2d+eDim_nod2D
-        if (ulevels_nod2d(n) > 1) cycle
+    do n=1, partit%myDim_nod2d+partit%eDim_nod2D
+        if (mesh%ulevels_nod2d(n) > 1) cycle
         if (.not.turn_off_fw) then
                 water_flux(n)  = water_flux(n) - (ibfwb(n)+ibfwl(n)+ibfwe(n)+ibfwbv(n)) !* steps_per_ib_step
         end if
@@ -209,7 +201,7 @@ type(t_partit), intent(inout), target :: partit
 !$OMP END PARALLEL DO
   else
 !$OMP PARALLEL DO
-    do n=1, myDim_nod2d+eDim_nod2D
+    do n=1, partit%myDim_nod2d+partit%eDim_nod2D
         if (.not.turn_off_fw) then
                 water_flux(n)  = water_flux(n) - (ibfwb(n)+ibfwl(n)+ibfwe(n)+ibfwbv(n)) !* steps_per_ib_step
         end if
@@ -231,8 +223,8 @@ type(t_partit), intent(inout), target :: partit
 ! cooling for T_ocean>0, matching the physics of mixing with 0-degC water.
   if (.not. (turn_off_hf .or. turn_off_fw)) then
 !$OMP PARALLEL DO
-    do n=1, myDim_nod2d+eDim_nod2D
-        if (use_cavity .and. ulevels_nod2d(n) > 1) cycle
+    do n=1, partit%myDim_nod2d+partit%eDim_nod2D
+        if (use_cavity .and. mesh%ulevels_nod2d(n) > 1) cycle
         heat_flux(n) = heat_flux(n) + vcpw * is_nonlinfs * Tclim_ib(1, n) &
                        * (ibfwb(n) + ibfwl(n) + ibfwe(n) + ibfwbv(n))
     end do
@@ -242,7 +234,7 @@ type(t_partit), intent(inout), target :: partit
 
 !---wiso-code-begin
     if(lwiso) then
-      do n=1, myDim_nod2D+eDim_nod2D
+      do n=1, partit%myDim_nod2D+partit%eDim_nod2D
       wiso_flux_oce(n,1)=wiso_flux_oce(n,1)+(ibfwb(n)+ibfwl(n)+ibfwe(n)+ibfwbv(n))*1000.0*wiso_smow(1)*(1-30.0/1000.0)
       wiso_flux_oce(n,2)=wiso_flux_oce(n,2)+(ibfwb(n)+ibfwl(n)+ibfwe(n)+ibfwbv(n))*1000.0*wiso_smow(2)*(1-240.0/1000.0)
       wiso_flux_oce(n,3)=wiso_flux_oce(n,3)+(ibfwb(n)+ibfwl(n)+ibfwe(n)+ibfwbv(n))*1000.0
@@ -296,10 +288,6 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
     ! Lowest temperature we allow iceberg cooling to drive a cell to:
     ! local freezing point Tf(S,z) (as in the 3-eq. solver) + 0.02 K
     real(kind=WP)  :: ibhf_n_t_threshold
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
     if (turn_off_hf .or. .not. l_cap_ibhf_n) return
 
@@ -308,12 +296,12 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
 
 !$OMP PARALLEL DO PRIVATE(n, nz, nzmin, nzmax, t_now, hloc, ibhf_n_min, dheat_cell, ibhf_n_t_threshold) &
 !$OMP             REDUCTION(+: heat_disc_loc, cells_capped_loc)
-    do n = 1, myDim_nod2D + eDim_nod2D
-        nzmin = ulevels_nod2D(n)
-        nzmax = nlevels_nod2D(n)
+    do n = 1, partit%myDim_nod2D + partit%eDim_nod2D
+        nzmin = mesh%ulevels_nod2D(n)
+        nzmax = mesh%nlevels_nod2D(n)
         do nz = nzmin, nzmax - 1
             if (ibhf_n(nz, n) >= 0.0_WP) cycle   ! only cooling (negative) needs capping
-            hloc = hnode(nz, n)
+            hloc = mesh%hnode(nz, n)
             if (hloc <= 0.0_WP) cycle
             t_now = tracers%data(1)%values(nz, n)
             ibhf_n_t_threshold = -0.0575_WP*tracers%data(2)%values(nz, n) + 0.0901_WP &
@@ -321,8 +309,8 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
             if (t_now <= ibhf_n_t_threshold) then
                 ! Water already at/below the safe threshold; disallow further
                 ! iceberg-driven cooling entirely.
-                if (n <= myDim_nod2D) then
-                    heat_disc_loc    = heat_disc_loc    + (-ibhf_n(nz, n)) * areasvol(nz, n)
+                if (n <= partit%myDim_nod2D) then
+                    heat_disc_loc    = heat_disc_loc    + (-ibhf_n(nz, n)) * mesh%areasvol(nz, n)
                     cells_capped_loc = cells_capped_loc + 1
                 end if
                 ibhf_n(nz, n) = 0.0_WP
@@ -333,8 +321,8 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
                 ! Most negative ibhf_n that keeps T_new >= T_thresh:
                 ibhf_n_min = (ibhf_n_t_threshold - t_now) * vcpw * hloc / dt
                 if (ibhf_n(nz, n) < ibhf_n_min) then
-                    if (n <= myDim_nod2D) then
-                        dheat_cell       = (ibhf_n_min - ibhf_n(nz, n)) * areasvol(nz, n)
+                    if (n <= partit%myDim_nod2D) then
+                        dheat_cell       = (ibhf_n_min - ibhf_n(nz, n)) * mesh%areasvol(nz, n)
                         heat_disc_loc    = heat_disc_loc    + dheat_cell
                         cells_capped_loc = cells_capped_loc + 1
                     end if
@@ -345,10 +333,10 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
     end do
 !$OMP END PARALLEL DO
 
-    call MPI_AllReduce(heat_disc_loc,    heat_disc_glob,    1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_FESOM, ierr_mpi)
-    call MPI_AllReduce(cells_capped_loc, cells_capped_glob, 1, MPI_INTEGER,          MPI_SUM, MPI_COMM_FESOM, ierr_mpi)
+    call MPI_AllReduce(heat_disc_loc,    heat_disc_glob,    1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr_mpi)
+    call MPI_AllReduce(cells_capped_loc, cells_capped_glob, 1, MPI_INTEGER,          MPI_SUM, partit%MPI_COMM_FESOM, ierr_mpi)
 
-    if (mype == 0 .and. cells_capped_glob > 0) then
+    if (partit%mype == 0 .and. cells_capped_glob > 0) then
         write(*, '(A, I7, A, ES12.4, A)') &
               " * cap_ibhf_n: capped ", cells_capped_glob, &
               " cells; discarded heat = ", heat_disc_glob * dt, " J/step"

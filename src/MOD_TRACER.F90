@@ -6,6 +6,7 @@ USE MOD_WRITE_BINARY_ARRAYS
 USE MOD_READ_BINARY_ARRAYS
 IMPLICIT NONE
 SAVE
+private :: write_acc_array, read_acc_array
 
 TYPE T_TRACER_DATA
 real(kind=WP), allocatable, dimension(:,:)    :: values    ! instant values
@@ -20,6 +21,12 @@ real(kind=WP)                                 :: tra_adv_ph  = 1.  ! a parameter
 real(kind=WP)                                 :: tra_adv_pv  = 1.  ! a parameter to be used in horizontal advection (for QR4C  it is the fraction of fourth-order contribution in the solution)
 integer                                       :: AB_order=2
 integer                                       :: ID
+! the tracer must stay non-negative (all tracers except temperature and salinity);
+! set from ID in tracer_init and on reading, used by the Redi positivity limiter
+logical                                       :: positive = .false.
+!___________________________________________________________________________
+! TODO: Make it as a part of namelist.tra
+logical                                      :: ltra_diag       = .true.
 
 contains
 procedure WRITE_T_TRACER_DATA
@@ -29,8 +36,13 @@ END TYPE T_TRACER_DATA
 
 TYPE T_TRACER_WORK
 !auxuary arrays to work with tracers:
-real(kind=WP), allocatable         :: del_ttf(:,:)
-real(kind=WP), allocatable         :: del_ttf_advhoriz(:,:), del_ttf_advvert(:,:)
+! Thickness-integrated tendencies accumulate in WP_full (real64 also in a
+! single-precision build): an edge or interface flux enters its two cells with
+! opposite signs, and the sums only telescope if the products are not rounded
+! to real32 before they are added. The fluxes themselves stay WP.
+real(kind=WP_full), allocatable    :: del_ttf(:,:)
+real(kind=WP_full), allocatable    :: del_ttf_advhoriz(:,:), del_ttf_advvert(:,:)
+real(kind=WP), allocatable         :: carry(:,:,:)   ! use_tracer_carry (SP only): thickness-weighted rounding residual of the state
 !_______________________________________________________________________________
 ! in case ldiag_DVD=.true. --> calculate discrete variance decay (DVD)
 ! dvd_trflx_h, dvd_trflx_v ... reconstructed horizontal tracer fluxes at mid 
@@ -41,9 +53,23 @@ real(kind=WP), allocatable         :: del_ttf_advhoriz(:,:), del_ttf_advvert(:,:
 !                              compute Tstar = 0.5*( T^(n+1) + T^n)
 real(kind=WP), allocatable, dimension(:,:,:)  :: dvd_trflx_hor, dvd_trflx_ver
 
-!_______________________________________________________________________________
+! in case ltra_diag=.true. --> calculate tracer diags (all budget terms in [mmol/m2/s],
+! i.e. tracer*layer thickness per second)
+real(kind=WP), allocatable                    :: tra_advhoriz(:,:,:), tra_advvert(:,:,:)
+real(kind=WP), allocatable                    :: tra_diff_part_hor_redi(:,:,:)
+real(kind=WP), allocatable                    :: tra_diff_part_ver_expl(:,:,:)
+real(kind=WP), allocatable                    :: tra_diff_part_ver_redi_expl(:,:,:)
+real(kind=WP), allocatable                    :: tra_diff_part_ver_impl(:,:,:)
+real(kind=WP_full), allocatable               :: tra_recom_sms(:,:,:) ! written by REcoM, which is real64
+real(kind=WP), allocatable                    :: tra_benthic(:,:,:)   ! benthic (bottom) flux into the water column
+real(kind=WP), allocatable                    :: tra_sink(:,:,:)      ! REcoM sinking: in the water column and into the benthos
+real(kind=WP_full), allocatable               :: tracer_old(:,:,:)    ! c*h at the start of the step (WP_full: the tendency is a small difference of large numbers)
+real(kind=WP), allocatable                    :: tra_tendency(:,:,:)  ! total tendency over the step
+
 ! The fct part
 real(kind=WP),allocatable,dimension(:,:)      :: fct_LO          ! Low-order solution
+real(kind=WP_full),allocatable,dimension(:,:) :: fct_LO_tend     ! Low-order tendency in flux form (tracer*thickness per step)
+real(kind=WP),allocatable,dimension(:,:)      :: edge_flux       ! per-edge horizontal flux, staged so that nodes can gather it (diffusion)
 real(kind=WP),allocatable,dimension(:,:)      :: adv_flux_hor    ! Antidif. horiz. contrib. from edges / backup for iterafive fct scheme
 real(kind=WP),allocatable,dimension(:,:)      :: adv_flux_ver    ! Antidif. vert. fluxes from nodes    / backup for iterafive fct scheme
 
@@ -146,6 +172,7 @@ subroutine READ_T_TRACER_DATA(tdata, unit)
     read(unit, iostat=iostat, iomsg=iomsg) tdata%tra_adv_ph
     read(unit, iostat=iostat, iomsg=iomsg) tdata%tra_adv_pv
     read(unit, iostat=iostat, iomsg=iomsg) tdata%ID
+    tdata%positive = (tdata%ID > 2)
 end subroutine READ_T_TRACER_DATA
 
 ! Unformatted writing for T_TRACER_WORK
@@ -156,13 +183,15 @@ subroutine WRITE_T_TRACER_WORK(twork, unit)
     integer                              :: iostat
     character(len=1024)                  :: iomsg
 
-    call write_bin_array(twork%del_ttf,          unit, iostat, iomsg)
-    call write_bin_array(twork%del_ttf_advhoriz, unit, iostat, iomsg)
-    call write_bin_array(twork%del_ttf_advvert,  unit, iostat, iomsg)
+    call write_acc_array(twork%del_ttf,          unit, iostat, iomsg)
+    call write_acc_array(twork%del_ttf_advhoriz, unit, iostat, iomsg)
+    call write_acc_array(twork%del_ttf_advvert,  unit, iostat, iomsg)
     call write_bin_array(twork%dvd_trflx_hor,    unit, iostat, iomsg)
     call write_bin_array(twork%dvd_trflx_ver,    unit, iostat, iomsg)
     call write_bin_array(twork%fct_LO,           unit, iostat, iomsg)
+    call write_acc_array(twork%fct_LO_tend,      unit, iostat, iomsg)
     call write_bin_array(twork%adv_flux_hor,     unit, iostat, iomsg)
+    call write_bin_array(twork%edge_flux,        unit, iostat, iomsg)
     call write_bin_array(twork%adv_flux_ver,     unit, iostat, iomsg)
     call write_bin_array(twork%fct_ttf_max,      unit, iostat, iomsg)
     call write_bin_array(twork%fct_ttf_min,      unit, iostat, iomsg)
@@ -181,13 +210,15 @@ subroutine READ_T_TRACER_WORK(twork, unit)
     integer                              :: iostat
     character(len=1024)                  :: iomsg
 
-    call read_bin_array(twork%del_ttf,          unit, iostat, iomsg)
-    call read_bin_array(twork%del_ttf_advhoriz, unit, iostat, iomsg)
-    call read_bin_array(twork%del_ttf_advvert,  unit, iostat, iomsg)
+    call read_acc_array(twork%del_ttf,          unit, iostat, iomsg)
+    call read_acc_array(twork%del_ttf_advhoriz, unit, iostat, iomsg)
+    call read_acc_array(twork%del_ttf_advvert,  unit, iostat, iomsg)
     call read_bin_array(twork%dvd_trflx_hor,    unit, iostat, iomsg)
     call read_bin_array(twork%dvd_trflx_ver,    unit, iostat, iomsg)
     call read_bin_array(twork%fct_LO,           unit, iostat, iomsg)
+    call read_acc_array(twork%fct_LO_tend,      unit, iostat, iomsg)
     call read_bin_array(twork%adv_flux_hor,     unit, iostat, iomsg)
+    call read_bin_array(twork%edge_flux,        unit, iostat, iomsg)
     call read_bin_array(twork%adv_flux_ver,     unit, iostat, iomsg)
     call read_bin_array(twork%fct_ttf_max,      unit, iostat, iomsg)
     call read_bin_array(twork%fct_ttf_min,      unit, iostat, iomsg)
@@ -197,6 +228,27 @@ subroutine READ_T_TRACER_WORK(twork, unit)
     call read_bin_array(twork%edge_up_dn_tri,   unit, iostat, iomsg)
     call read_bin_array(twork%edge_up_dn_grad,  unit, iostat, iomsg)
 end subroutine READ_T_TRACER_WORK
+
+! WP_full arrays go through the WP binary format of the raw dump
+subroutine write_acc_array(arr, unit, iostat, iomsg)
+    real(kind=WP_full), intent(in), allocatable :: arr(:,:)
+    integer,           intent(in)              :: unit
+    integer,           intent(out)             :: iostat
+    character(*),      intent(inout)           :: iomsg
+    real(kind=WP),     allocatable             :: tmp(:,:)
+    if (allocated(arr)) tmp = real(arr, WP)
+    call write_bin_array(tmp, unit, iostat, iomsg)
+end subroutine write_acc_array
+
+subroutine read_acc_array(arr, unit, iostat, iomsg)
+    real(kind=WP_full), intent(inout), allocatable :: arr(:,:)
+    integer,           intent(in)                 :: unit
+    integer,           intent(out)                :: iostat
+    character(*),      intent(inout)              :: iomsg
+    real(kind=WP),     allocatable                :: tmp(:,:)
+    call read_bin_array(tmp, unit, iostat, iomsg)
+    if (allocated(tmp)) arr = real(tmp, WP_full)
+end subroutine read_acc_array
 
 ! Unformatted writing for T_TRACER
 subroutine WRITE_T_TRACER(tracer, unit, iostat, iomsg)

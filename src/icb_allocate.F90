@@ -1,43 +1,32 @@
-module allocate_icb_interface
-  interface
-     subroutine allocate_icb(partit, mesh)
-        use iceberg_params
-        use g_config
-        use g_comm
-        use g_comm_auto
-        use o_param
-        use MOD_PARTIT
-        use MOD_MESH
-        implicit none
-        type(t_partit), intent(inout), target :: partit
-        type(t_mesh),   intent(in)   , target :: mesh
-     end subroutine allocate_icb
-  end interface
-end module allocate_icb_interface
+module icb_allocate_module
+    USE iceberg_params
+    USE g_config
+    USE g_comm
+    USE g_comm_auto
+    USE o_param
+    USE MOD_PARTIT
+    USE MOD_MESH
+    USE par_support_module, only: par_abort
+
+    implicit none
+
+    private
+    public :: allocate_icb
+
+contains
 
 subroutine allocate_icb(partit, mesh)
-  use iceberg_params
-  use g_config
-  use g_comm
-  use g_comm_auto
-  use o_param
-  use MOD_PARTIT
-  use MOD_MESH
-  use MOD_PARSUP, only: par_ex
+
 
   integer       :: n2
 type(t_partit), intent(inout), target :: partit
 type(t_mesh), intent(in), target :: mesh
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
   ! the iceberg code reads mesh%cavity_depth per node, but it is per element here
   if (use_cavity .and. use_cavityonelem) then
-    if (mype==0) write(*,*) 'FATAL: icebergs do not support use_cavityonelem=.true.'
-    call par_ex(partit%MPI_COMM_FESOM, partit%mype, abort=1)
+    if (partit%mype==0) write(*,*) 'FATAL: icebergs do not support use_cavityonelem=.true.'
+    call par_abort(partit%MPI_COMM_FESOM, partit%mype)
   end if
-  n2=myDim_nod2D+eDim_nod2D
+  n2=partit%myDim_nod2D+partit%eDim_nod2D
   icb_outfreq = step_per_day / steps_per_ib_step
 
   allocate(ibhf(n2), ibfwb(n2), ibfwl(n2), ibfwe(n2), ibfwbv(n2))
@@ -51,7 +40,7 @@ type(t_mesh), intent(in), target :: mesh
   allocate(ibhf_n(mesh%nl, n2))
   ibhf_n    = 0.0_WP
 
-  allocate(wave_erosion_potential(elem2D), linit_wave_erosion_pot(elem2D))
+  allocate(wave_erosion_potential(mesh%elem2D), linit_wave_erosion_pot(mesh%elem2D))
   wave_erosion_potential = 0.0
   linit_wave_erosion_pot = .true.
 
@@ -144,10 +133,10 @@ type(t_mesh), intent(in), target :: mesh
   allocate(elem_block(ib_num))
   allocate(pe_block(ib_num))
 
-  allocate(elem_area_glob(elem2D))
+  allocate(elem_area_glob(mesh%elem2D))
   elem_area_glob=0.0
-  call gather_elem(elem_area(1:myDim_elem2D), elem_area_glob, partit)
-  call MPI_Bcast(elem_area_glob, elem2D, MPI_DOUBLE, 0, MPI_COMM_FESOM, MPIERR)
+  call gather_elem(mesh%elem_area(1:partit%myDim_elem2D), elem_area_glob, partit)
+  call MPI_Bcast(elem_area_glob, mesh%elem2D, MPI_WP, 0, partit%MPI_COMM_FESOM, partit%MPIERR)
   call init_halo_elems(partit, mesh)
 
   allocate(vl_block(4*ib_num))
@@ -160,12 +149,13 @@ type(t_mesh), intent(in), target :: mesh
   allocate(scaling(ib_num))
   scaling = 1
 
-contains
+end subroutine allocate_icb
 
 ! Corners and cavity rejection of every halo element (eDim and eXDim), filled
 ! once through the full element halo exchange: the owners compute them for
 ! their own elements, whose nodes they hold.
 subroutine init_halo_elems(partit, mesh)
+
 type(t_partit), intent(inout), target :: partit
 type(t_mesh), intent(in), target :: mesh
   real(kind=WP), allocatable :: aux(:,:)
@@ -200,4 +190,4 @@ type(t_mesh), intent(in), target :: mesh
   deallocate(aux)
 end subroutine init_halo_elems
 
-end subroutine allocate_icb
+end module icb_allocate_module

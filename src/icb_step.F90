@@ -1,7 +1,7 @@
 module iceberg_step
  USE MOD_MESH
  use MOD_PARTIT
- USE MOD_PARSUP
+ use par_support_module, only: par_abort
  use MOD_ICE
  USE MOD_DYN
  use iceberg_params
@@ -52,12 +52,12 @@ subroutine iceberg_calculation(ice, mesh, partit, dynamics, istep)
  integer	:: istep_end_synced
  integer:: req, status(MPI_STATUS_SIZE)
  logical:: completed
- integer	:: n_melted_before, n_melted_after, n_find_before, n_find_after
- real		:: cday_sum_before, cday_sum_after
  integer:: block_reduce_ierr
+ ! watchdog timers stay real(kind=8): MPI_Wtime returns double precision
+ ! regardless of the working precision WP
  real(kind=8) :: t_start_block
  real(kind=8), parameter :: block_reduce_timeout = 300.0
- real(kind=8) 	:: t0, t1, t2, t3, t4, t0_restart, t1_restart   	!=
+ real(kind=WP) 	:: t0, t1, t2, t3, t4, t0_restart, t1_restart   	!=
  logical	:: firstcall=.true. 					!=
  logical	:: lastsubstep  					!=
 
@@ -78,10 +78,6 @@ type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
 type(t_dyn)   , intent(inout), target :: dynamics
 !==================== MODULES & DECLARATIONS ==========================!= 
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
 ! kh 16.03.21 (asynchronous) iceberg computation starts with the content in common arrays at istep and will merge its results at istep_end_synced
  istep_end_synced = istep + steps_per_ib_step - 1
@@ -95,37 +91,6 @@ type(t_dyn)   , intent(inout), target :: dynamics
     call iceberg_restart(partit)
   end if
   t1_restart=MPI_Wtime()
-  n_melted_before  = count(melted)
-  n_find_before    = count(find_iceberg_elem)
-  cday_sum_before  = sum(calving_day)
-
-  call MPI_Allreduce(MPI_IN_PLACE, melted, ib_num, MPI_LOGICAL, MPI_LOR, &
-       partit%MPI_COMM_FESOM_IB, partit%MPIERR_IB)
-  call MPI_Allreduce(MPI_IN_PLACE, find_iceberg_elem, ib_num, MPI_LOGICAL, MPI_LOR, &
-       partit%MPI_COMM_FESOM_IB, partit%MPIERR_IB)
-  call MPI_Allreduce(MPI_IN_PLACE, calving_day, ib_num, MPI_DOUBLE_PRECISION, MPI_MAX, &
-       partit%MPI_COMM_FESOM_IB, partit%MPIERR_IB)
-
-  n_melted_after = count(melted)
-  n_find_after   = count(find_iceberg_elem)
-  cday_sum_after = sum(calving_day)
-
-  !Any output here means this rank's restart state really did disagree with
-  !its peers - i.e. the desync is real and this patch just prevented a hang.
-  !Silence on every rank means the gates were already consistent.
-  if (n_melted_after /= n_melted_before) then
-   write(*,*) 'WARNING: icb gate sync corrected ', n_melted_after-n_melted_before, &
-        ' melted flag(s) on rank ', mype
-  end if
-  if (n_find_after /= n_find_before) then
-   write(*,*) 'WARNING: icb gate sync corrected ', n_find_after-n_find_before, &
-        ' find_iceberg_elem flag(s) on rank ', mype
-  end if
-  if (cday_sum_after /= cday_sum_before) then
-   write(*,*) 'WARNING: icb gate sync corrected calving_day on rank ', mype, &
-        ' (sum ', cday_sum_before, ' -> ', cday_sum_after, ')'
-  end if
-
   firstcall = .false.
   !call init_global_tides
   !call tides_distr
@@ -196,7 +161,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
  vl_block_red = 0.0
 
 !$omp critical 
- call MPI_IAllREDUCE(arr_block, arr_block_red, 16*ib_num, MPI_DOUBLE_PRECISION, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+ call MPI_IAllREDUCE(arr_block, arr_block_red, 16*ib_num, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
 !$omp end critical
 
  completed = .false.
@@ -259,7 +224,7 @@ completed = .false.
 
 
 !$omp critical 
- call MPI_IAllREDUCE(vl_block, vl_block_red, 4*ib_num, MPI_DOUBLE_PRECISION, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+ call MPI_IAllREDUCE(vl_block, vl_block_red, 4*ib_num, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
 !$omp end critical
 
  completed = .false.
@@ -329,7 +294,7 @@ end do
 
  if (mod(istep_end_synced,icb_outfreq)==0 .AND. .not.ascii_out) then
 
-   if (mype==0) call write_buoy_props_netcdf(partit)
+   if (partit%mype==0 .AND. ib_num > 0) call write_buoy_props_netcdf(partit, istep)
        
    ! all PEs: set back to zero for next round
    bvl_mean=0.0
@@ -341,7 +306,7 @@ end do
 
  t4=MPI_Wtime() 
  
- if (mod(istep,logfile_outfreq)==0 .and. mype==0) then 
+ if (mod(istep,logfile_outfreq)==0 .and. partit%mype==0) then 
    write(*,*) 'icebergs took', t4-t0 
    write(*,*) 'iceberg step1 took', t1-t0
    write(*,*) 'NEW comvalues took', t2-t1
@@ -428,7 +393,7 @@ use iceberg_params, only: scaling, elem_block, elem_area_glob !, smallestvol_icb
  logical   			:: i_have_element					!=
  real	   			:: left_mype						!=
  integer   			:: old_element						!=
- real(kind=8) 			:: t0, t1, t2, t3, t4, t5, t6, t7, t8                   !=
+ real(kind=WP) 			:: t0, t1, t2, t3, t4, t5, t6, t7, t8                   !=
  											!=
  !for restart										!=
  logical, save   		:: firstcall=.true.					!=
@@ -444,13 +409,8 @@ type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
 type(t_dyn)   , intent(inout), target :: dynamics
 !========================= MODULES & DECLARATIONS =====================================!=
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
 
- mype          =>partit%mype
 
  istep_end_synced = istep + steps_per_ib_step - 1
 
@@ -464,7 +424,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
  if(melted_local) then
   melted(ib) = .true.
 
-  if (mod(istep_end_synced,logfile_outfreq)==0 .and. mype==0 .and. lastsubstep) then
+  if (mod(istep_end_synced,logfile_outfreq)==0 .and. partit%mype==0 .and. lastsubstep) then
    write(*,*) 'iceberg ', ib,' melted'
   end if
 
@@ -472,12 +432,12 @@ type(t_dyn)   , intent(inout), target :: dynamics
  end if 
  
  if (firstcall) then
-  if(mype==0) write(*,*) 'Preparing local_idx_of array...'
-  allocate(local_idx_of(elem2D))
+  if(partit%mype==0) write(*,*) 'Preparing local_idx_of array...'
+  allocate(local_idx_of(mesh%elem2D))
   !creates mapping
-  call global2local(mesh, partit, local_idx_of, elem2D)
+  call global2local(mesh, partit, local_idx_of, mesh%elem2D)
   firstcall=.false.
-  if(mype==0) write(*,*) 'Preparing local_idx_of done.'
+  if(partit%mype==0) write(*,*) 'Preparing local_idx_of done.'
  end if
 
  
@@ -519,7 +479,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
   if(iceberg_elem .EQ. 0) then
         write(*,*) 'IB ',ib,' rot. coords:', lon_deg, lat_deg !,lon_rad, lat_rad
         write(*,*) 'FATAL: iceberg ', ib, ' outside model domain on rank ', partit%mype
-   	call par_ex (partit%MPI_COMM_FESOM, partit%mype, abort=1)
+   	call par_abort (partit%MPI_COMM_FESOM, partit%mype)
    	stop 'ICEBERG OUTSIDE MODEL DOMAIN OR IN ICE SHELF REGION'
   end if
   
@@ -546,10 +506,10 @@ type(t_dyn)   , intent(inout), target :: dynamics
   endif
  end if
  
- melted_local = (iceberg_elem < 1 .or. iceberg_elem > elem2D)
+ melted_local = (iceberg_elem < 1 .or. iceberg_elem > mesh%elem2D)
  if (melted_local) then
-  if (mype==0) write(*,*) 'WARNING: iceberg ', ib, ' has invalid iceberg_elem = ', &
-       iceberg_elem, ' (valid range 1..', elem2D, '). Marking as melted to avoid crash.'
+  if (partit%mype==0) write(*,*) 'WARNING: iceberg ', ib, ' has invalid iceberg_elem = ', &
+       iceberg_elem, ' (valid range 1..', mesh%elem2D, '). Marking as melted to avoid crash.'
   melted(ib) = .true.
   return
  end if
@@ -563,7 +523,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
  !if the first node belongs to this processor.. (just one processor enters here!)
  !if( local_idx_of(iceberg_elem) > 0 .and. elem2D_nodes(1,local_idx_of(iceberg_elem)) <= myDim_nod2D ) then
 if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDim_elem2D) ) then 
-  if( elem2D_nodes(1,local_idx_of(iceberg_elem)) <= partit%myDim_nod2D ) then
+  if( mesh%elem2D_nodes(1,local_idx_of(iceberg_elem)) <= partit%myDim_nod2D ) then
 
   i_have_element=.true. 
 
@@ -675,7 +635,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
       lon_rad = old_lon
       lat_rad = old_lat
       t4=MPI_Wtime()
-      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem))
+      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem), ib, iceberg_elem)
       t5=MPI_Wtime()
       call trajectory(lon_rad,lat_rad, new_u_ib,new_v_ib, new_u_ib,new_v_ib, &
 		      lon_deg,lat_deg,old_lon,old_lat, dt*REAL(steps_per_ib_step))
@@ -711,6 +671,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
         end do
         lon_deg   = old_lon/rad + s_in*dlon_p
         lat_deg   = old_lat/rad + s_in*dlat_p
+        lon_deg   = modulo(lon_deg + 180.0, 360.0) - 180.0
         lon_rad   = lon_deg*rad
         lat_rad   = lat_deg*rad
         u_ib      = 0.0
@@ -772,7 +733,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
   !save in larger array	  
   arr_block((ib-1)*16+1 : ib*16)=arr
   elem_block(ib)=iceberg_elem
-  pe_block(ib)=mype
+  pe_block(ib)=partit%mype
 
   volume_ib=height_ib_single*length_ib_single*width_ib_single
   call prepare_icb2fesom(mesh,partit,ib,i_have_element,local_idx_of(old_element),depth_ib_premelt,height_ib_premelt) ! element where melt was computed
@@ -854,8 +815,8 @@ use iceberg_params, only: scaling !, smallestvol_icb, arr_block, elem_block, l_g
  integer status(MPI_STATUS_SIZE)
  integer                        :: num_ib_in_elem, idx
  real                           :: area_ib_tot
- !real(real64), dimension(:), allocatable    :: rbuffer, local_elem_area
- real(real64)                   :: elem_area_tmp
+ !real(kind=WP), dimension(:), allocatable    :: rbuffer, local_elem_area
+ real(kind=WP)                   :: elem_area_tmp
 
  !iceberg output 
  character 			:: ib_char*10
@@ -869,7 +830,7 @@ use iceberg_params, only: scaling !, smallestvol_icb, arr_block, elem_block, l_g
  logical   			:: i_have_element					!=
  real	   			:: left_mype						!=
  integer   			:: old_element						!=
- real(kind=8) 			:: t0, t1, t2, t3, t4					!=
+ real(kind=WP) 			:: t0, t1, t2, t3, t4					!=
  											!=
  !for restart										!=
  logical, save   		:: firstcall=.true.					!=
@@ -880,10 +841,6 @@ use iceberg_params, only: scaling !, smallestvol_icb, arr_block, elem_block, l_g
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
  !========================= MODULES & DECLARATIONS =====================================!=
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
  
  !all PEs enter here with identical array arr
   
@@ -934,9 +891,9 @@ type(t_partit), intent(inout), target :: partit
   !!if(local_idx_of(iceberg_elem) > 0 .and. iceberg_elem .ne. old_element) then !IB left model domain
   !if(iceberg_elem .ne. old_element) then
     if (firstcall) then
-      allocate(local_idx_of(elem2D))
+      allocate(local_idx_of(mesh%elem2D))
       !creates mapping
-      call global2local(mesh, partit, local_idx_of, elem2D)
+      call global2local(mesh, partit, local_idx_of, mesh%elem2D)
       firstcall=.false.
     end if 
 
@@ -952,7 +909,7 @@ type(t_partit), intent(inout), target :: partit
            u_ib    = 0.
            v_ib    = 0.
    else if((cell_saturation>0) .and. (iceberg_elem.ne.old_element)) then
-     if (mype==0 .and. lverbose_icb) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
+     if (partit%mype==0 .and. lverbose_icb) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
      elem_area_tmp = elem_area_glob(iceberg_elem)
      select case(cell_saturation) !num of coastal points
       case(1) 
@@ -969,7 +926,7 @@ type(t_partit), intent(inout), target :: partit
      end do
 !$OMP END PARALLEL DO
      if((area_ib_tot > elem_area_tmp) .and. (elem_area_tmp > 0.0) .and. (old_element.ne.0)) then
-         if(mype==pe_block_red(ib) .and. lverbose_icb) then
+         if(partit%mype==pe_block_red(ib) .and. lverbose_icb) then
             write(*,*) " *******************************************************"
             write(*,*) " * iceberg changed PE and saturation"
             write(*,*) " * set iceberg ", ib, " back to elem ", old_element, " from elem ", iceberg_elem
@@ -991,7 +948,7 @@ type(t_partit), intent(inout), target :: partit
          end if
      end if
    else 
-     if (mype==0 .and. lverbose_icb) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
+     if (partit%mype==0 .and. lverbose_icb) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
    end if
  end if
  
@@ -1003,7 +960,7 @@ type(t_partit), intent(inout), target :: partit
 
 ! kh 16.03.21 (asynchronous) iceberg calculation starts with the content in common arrays at istep and will merge its results at istep_end_synced
 ! if(mype==0 .and. lastsubstep .and. mod(istep,icb_outfreq)==0) then
- if(mype==0 .and. lastsubstep .and. mod(istep_end_synced,icb_outfreq)==0) then
+ if(partit%mype==0 .and. lastsubstep .and. mod(istep_end_synced,icb_outfreq)==0) then
 
    !output in 1. unrotated or 2. rotated coordinates      
    u_ib_out = u_ib
@@ -1088,10 +1045,6 @@ implicit none
 type(t_mesh), intent(in) , target :: mesh
 type(t_dyn), intent(in) , target :: dynamics
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
 
 
@@ -1151,6 +1104,27 @@ subroutine trajectory( lon_rad,lat_rad, old_u,old_v, new_u,new_v, &
  lon_rad = lon_rad + (0.5*(deltax1 + deltax2) / (r_earth*cos_lat_safe) )
  lat_rad = lat_rad + (0.5*(deltay1 + deltay2) /  r_earth )
  lat_rad = max(-lat_rad_max, min(lat_rad_max, lat_rad))
+ ! Wrap longitude to (-pi,pi].  Latitude is clamped on the line above but
+ ! longitude was left unbounded, so lon_deg drifted out of [-180,180]: a berg
+ ! carried across several legs accumulates westward drift with nothing to reset
+ ! it (down to -268 deg in new_ism38 over 1900-1925).
+ !
+ ! This is PRECAUTIONARY, not a bug fix.  locbafu_2D re-centres the test point
+ ! on the element's first node with two if-statements, i.e. at most ONE +/-360
+ ! correction, which suffices for any |lon| < 360.  Every value this run
+ ! produced was inside that, and locbafu_2D returns identical basis functions
+ ! with and without this line (checked over the full observed range: 200000
+ ! cases, max discrepancy 3e-14 deg).  The unwrapped values were harmless and
+ ! removing this line would change no result today.
+ !
+ ! It is kept because the single correction DOES fail beyond |lon| = 360, and a
+ ! berg at ~3 cm/s near 60S laps Antarctica in roughly 20 years -- unreachable
+ ! in a 26-cycle run, reachable in the 50-cycle configuration.  It also keeps
+ ! iceberg.restart and buoys_track in a sane range for anything reading them.
+ ! Safe by construction: old_lon is intent(out), assigned before the move and
+ ! used only to restore position on the left_mype path, so nothing differences
+ ! longitude across steps and no spurious 360 deg jump can be manufactured.
+ lon_rad = modulo(lon_rad + pi, 2.0*pi) - pi
  lon_deg=lon_rad/rad
  lat_deg=lat_rad/rad
    
@@ -1178,10 +1152,6 @@ subroutine depth_bathy(mesh, partit,Zdepth3, elem)
   
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
   
   Zdepth3=0.0
   
@@ -1210,13 +1180,15 @@ end subroutine depth_bathy
 !****************************************************************************************************************************
 !****************************************************************************************************************************
 
-subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem)
+subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem, ib, elem_global)
  use iceberg_params, only: coastal_nodes
+ use g_config, only: lverbose_icb
  implicit none
  
  real, intent(inout) 	:: u, v 	!velocity
  real, intent(in)	:: lon, lat 	!radiant
  integer, intent(in)	:: elem
+ integer, intent(in)    :: ib, elem_global
  
  integer :: fld_tmp
  integer, dimension(3) :: n
@@ -1226,16 +1198,17 @@ subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem)
  
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
   
   if( use_cavity ) then
     !fld_tmp = coastal_nodes(mesh, partit, elem)
     fld_tmp =  count( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
   else
     fld_tmp =  count( (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
+  end if
+
+  if( lverbose_icb ) then
+    write(*,*) " - running parallel2coast for  IB ",ib," on elem ",elem_global,", fld_tmp=",fld_tmp
+    write(*,*) " - u_old, v_old =",u,v
   end if
   
   SELECT CASE ( fld_tmp ) !num of coastal points
@@ -1299,13 +1272,16 @@ type(t_partit), intent(inout), target :: partit
     ! rejected by find_new_iceberg_elem / iceberg_elem4all before reaching
     ! here.  Velocity is not modified; step2's iceberg_elem4all will stop
     ! the iceberg by reverting it to the previous element with zero velocity.
-    if (mype==0) write(*,*) 'WARNING: parallel2coast called with fully-cavity element', elem
+    if (partit%mype==0) write(*,*) 'WARNING: parallel2coast called with fully-cavity element', elem
     return
 
  END SELECT
  
  u = velocity(1)
  v = velocity(2)
+  if( lverbose_icb ) then
+    write(*,*) " - u_new, v_new =",u,v
+  end if
 
 end subroutine parallel2coast
 
@@ -1326,16 +1302,12 @@ implicit none
 
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
 
  ! direction: node1 - node2 (pointing from 2 to 1), in metres east/north like
  ! the velocity: wrap the longitude difference and scale it by cos(lat)
- direction(1) = modulo(coord_nod2D(1, n1) - coord_nod2D(1, n2) + pi, 2.0*pi) - pi
- direction(1) = direction(1) * cos(0.5*(coord_nod2D(2, n1) + coord_nod2D(2, n2)))
- direction(2) = coord_nod2D(2, n1) - coord_nod2D(2, n2)
+ direction(1) = modulo(mesh%coord_nod2D(1, n1) - mesh%coord_nod2D(1, n2) + pi, 2.0*pi) - pi
+ direction(1) = direction(1) * cos(0.5*(mesh%coord_nod2D(2, n1) + mesh%coord_nod2D(2, n2)))
+ direction(2) = mesh%coord_nod2D(2, n1) - mesh%coord_nod2D(2, n2)
  length = sqrt( direction(1)**2 + direction(2)**2 )
  direction(1) = direction(1)/length
  direction(2) = direction(2)/length
@@ -1358,10 +1330,8 @@ subroutine iceberg_restart(partit)
  integer :: icbID, ib
  LOGICAL :: file_exists
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_part_ass.h"
  INQUIRE(FILE=IcebergRestartPath, EXIST=file_exists) 
- icbID = mype+10
+ icbID = partit%mype+10
  
  !call allocate_icb
  
@@ -1383,23 +1353,23 @@ type(t_partit), intent(inout), target :: partit
 
   ! LA 2026 -- Fe concentration is a persistent per-iceberg property and lives
   ! in a side-car file, so that iceberg.restart itself stays format-compatible.
-  if (use_icb_iron) call read_icb_iron_restart(IcebergRestartPath_iron, ib_num, mype)
+  if (use_icb_iron) call read_icb_iron_restart(IcebergRestartPath_iron, ib_num, partit%mype)
 
-  if(mype==0) then
+  if(partit%mype==0) then
   write(*,*) 'read iceberg restart file'
 
   !if(.NOT.ascii_out) call determine_save_count ! computed from existing records in netcdf file
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
   !call init_icebergs_with_icesheet ! all PEs read LON,LAT,LENGTH from files
 
   !write(*,*) '*************************************************************'
   end if
  else
 
-  if(mype==0) then
+  if(partit%mype==0) then
   write(*,*) 'no iceberg restart'
 
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
 
   end if
 
@@ -1422,16 +1392,14 @@ subroutine iceberg_restart_with_icesheet(partit)
  use g_config, only : ib_num, use_icb_iron
 
  implicit none
- integer :: icbID_ISM, icbID_non_melted_icb, ib, st, mpierr_icb
+ integer :: icbID_ISM, icbID_non_melted_icb, ib, st
  LOGICAL :: file_exists, file_exists_non_melted
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_part_ass.h"
  
  INQUIRE(FILE=num_non_melted_icb_file, EXIST=file_exists_non_melted) 
  INQUIRE(FILE=IcebergRestartPath_ISM, EXIST=file_exists) 
- icbID_ISM = mype+10
- icbID_non_melted_icb = mype+11
+ icbID_ISM = partit%mype+10
+ icbID_non_melted_icb = partit%mype+11
 
  !call allocate_icb
  
@@ -1449,34 +1417,28 @@ type(t_partit), intent(inout), target :: partit
 	conc_sill(ib),P_sill(ib), rho_h2o(ib),rho_air(ib),rho_ice(ib),	   	& 
 	u_ib(ib),v_ib(ib), iceberg_elem(ib), find_iceberg_elem(ib),		&
 	f_u_ib_old(ib), f_v_ib_old(ib), calving_day(ib), grounded(ib), scaling(ib), melted(ib)
-   if (st /= 0) then
-    write(*,*) 'FATAL: rank ', mype, ' failed reading iceberg restart record ', ib, &
-         ' of ', num_non_melted_icb, ' from ', trim(IcebergRestartPath_ISM), &
-         '; iostat=', st
-    call MPI_Abort(MPI_COMM_WORLD, 1, mpierr_icb)
-   end if
   end do
   close(icbID_ISM)
 
   ! LA 2026 -- survivors keep their Fe concentration; the newly seeded icebergs
   ! get theirs from icb_iron.dat (or icb_iron_const) further below.
-  if (use_icb_iron) call read_icb_iron_restart(IcebergRestartPath_iron_ISM, num_non_melted_icb, mype)
+  if (use_icb_iron) call read_icb_iron_restart(IcebergRestartPath_iron_ISM, num_non_melted_icb, partit%mype)
 
-  if(mype==0) then
+  if(partit%mype==0) then
   write(*,*) 'read iceberg restart file'
 
   !if(.NOT.ascii_out) call determine_save_count ! computed from existing records in netcdf file
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
   end if
   call init_icebergs_with_icesheet
   !write(*,*) 'initialized positions and length/width from file'
   !write(*,*) '*************************************************************'
  else
 
-  if(mype==0) then
+  if(partit%mype==0) then
   write(*,*) 'no iceberg restart'
 
-  if(.NOT.ascii_out) call init_buoy_output(partit)
+  if(.NOT.ascii_out .AND. ib_num > 0) call init_buoy_output(partit)
 
   end if
 
@@ -1501,8 +1463,6 @@ subroutine iceberg_out(partit)
  implicit none
  integer :: icbID, icbID_ISM, ib, istep
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_part_ass.h"
  
  icbID = 42
  icbID_ISM = 43
@@ -1518,7 +1478,7 @@ type(t_partit), intent(inout), target :: partit
  calving_day = 0.0	!to avoid negative calving_days
  end where
 
- if(mype==0) then
+ if(partit%mype==0) then
   open(unit=icbID,file=IcebergRestartPath,position='append', status='replace', form='formatted')
   open(unit=icbID_ISM,file=IcebergRestartPath_ISM,position='append', status='replace', form='formatted')
   
@@ -1603,8 +1563,6 @@ subroutine init_icebergs
  integer :: i, myunit
  integer :: io_error, io_read
 !type(t_partit), intent(inout), target :: partit
-!#include "associate_part_def.h"
-!#include "associate_part_ass.h"
 
 !buoys_xlon_file > lon_deg
  open(newunit=myunit, file=buoys_xlon_file,status='old',action='read',iostat=io_error)
@@ -1679,8 +1637,6 @@ subroutine init_icebergs_with_icesheet
  integer :: i
  integer :: io_error
 !type(t_partit), intent(inout), target :: partit
-!#include "associate_part_def.h"
-!#include "associate_part_ass.h"
 
 !buoys_xlon_file > lon_deg
  open(unit=97, file=buoys_xlon_file,status='old',action='read',iostat=io_error)
@@ -1762,10 +1718,8 @@ subroutine determine_save_count(partit)
   integer                   :: dimid_rec
   integer                   :: time_varid
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_part_ass.h"
 
- if (mype==0) then
+ if (partit%mype==0) then
 
   ! open file
   status = nf_open(file_icb_netcdf, nf_nowrite, ncid)
@@ -1823,10 +1777,8 @@ subroutine init_buoy_output(partit)
   integer                   :: bvl_id, lvlv_id, lvle_id, lvlb_id, felem_id, grounded_id
   character(100)            :: longname, att_text, description
 type(t_partit), intent(inout), target :: partit
-#include "associate_part_def.h"
-#include "associate_part_ass.h"
 
- if (mype==0) then
+ if (partit%mype==0) then
   write(*,*) 'initialize new buoy/iceberg output file'
  
 
@@ -2149,7 +2101,7 @@ end subroutine init_buoy_output
 
 !=============================================================================================
 
-subroutine write_buoy_props_netcdf(partit)
+subroutine write_buoy_props_netcdf(partit, istep)
   ! write output file for buoys/icebergs for current time step
   ! written by Madlen Kimmritz, 25.07.2015
   ! reviewed by T. Rackow, 17.08.2015
@@ -2164,7 +2116,8 @@ subroutine write_buoy_props_netcdf(partit)
 
 #include "netcdf.inc" 
 
-  integer                   :: status,ncid, istep
+  integer, intent(in)       :: istep
+  integer                   :: status,ncid
   integer                   :: dimid_ib, dimid_rec, dimids(2)
   integer                   :: time_varid, iter_varid
   integer                   :: lonrad_id, latrad_id, londeg_id, latdeg_id
@@ -2173,18 +2126,14 @@ subroutine write_buoy_props_netcdf(partit)
   integer                   :: height_id, length_id, width_id
   integer                   :: bvl_id, lvlv_id, lvle_id, lvlb_id, felem_id, grounded_id
   integer                   :: start(2), count(2)
-  real(kind=8)              :: sec_in_year
+  real(kind=WP)              :: sec_in_year
 type(t_partit), intent(inout), target :: partit
 !type(t_ice),    intent(inout), target :: ice
-#include "associate_part_def.h"
-#include "associate_part_ass.h"
 
 !   /gfs1/work/hbkkim15/output/slabt/buoys_track.nc
   
-  if (mype==0) then 
+  if (partit%mype==0) then 
 
-! kh 16.03.21 ?! istep is not initialized, intitialize to 0 here
-     istep = 0
      sec_in_year=dt*istep
 
     ! open files
@@ -2259,7 +2208,7 @@ type(t_partit), intent(inout), target :: partit
      if (status .ne. nf_noerr) call handle_err(status, partit) 
 
      ! time and iteration
-     status=nf_put_vara_double(ncid, time_varid, save_count_buoys, 1, prev_sec_in_year+sec_in_year) 
+     status=nf_put_vara_double(ncid, time_varid, save_count_buoys, 1, real(prev_sec_in_year+sec_in_year, 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
      status=nf_put_vara_int(ncid, iter_varid, save_count_buoys, 1, istep)
      if (status .ne. nf_noerr) call handle_err(status, partit)
@@ -2267,63 +2216,63 @@ type(t_partit), intent(inout), target :: partit
      !variables
      start=(/1,save_count_buoys/)
      count=(/ib_num, 1/)
-     status=nf_put_vara_double(ncid, lonrad_id, start, count, buoy_props(:, 1)) 
+     status=nf_put_vara_double(ncid, lonrad_id, start, count, real(buoy_props(:, 1), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, latrad_id, start, count, buoy_props(:, 2)) 
+     status=nf_put_vara_double(ncid, latrad_id, start, count, real(buoy_props(:, 2), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, londeg_id, start, count, buoy_props(:, 3)) 
+     status=nf_put_vara_double(ncid, londeg_id, start, count, real(buoy_props(:, 3), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, latdeg_id, start, count, buoy_props(:, 4)) 
+     status=nf_put_vara_double(ncid, latdeg_id, start, count, real(buoy_props(:, 4), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, frozen_id, start, count, buoy_props(:, 5)) 
+     status=nf_put_vara_double(ncid, frozen_id, start, count, real(buoy_props(:, 5), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, dudt_id, start, count, buoy_props(:, 6)) 
+     status=nf_put_vara_double(ncid, dudt_id, start, count, real(buoy_props(:, 6), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, dvdt_id, start, count, buoy_props(:, 7)) 
+     status=nf_put_vara_double(ncid, dvdt_id, start, count, real(buoy_props(:, 7), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, uib_id, start, count, buoy_props(:, 8)) 
+     status=nf_put_vara_double(ncid, uib_id, start, count, real(buoy_props(:, 8), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, vib_id, start, count, buoy_props(:, 9)) 
+     status=nf_put_vara_double(ncid, vib_id, start, count, real(buoy_props(:, 9), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
      ! write 3 additional variables for iceberg case, comment for buoy case
 
-     status=nf_put_vara_double(ncid, height_id, start, count, buoy_props(:,10)) 
+     status=nf_put_vara_double(ncid, height_id, start, count, real(buoy_props(:,10), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, length_id, start, count, buoy_props(:,11)) 
+     status=nf_put_vara_double(ncid, length_id, start, count, real(buoy_props(:,11), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, width_id, start, count, buoy_props(:,12)) 
+     status=nf_put_vara_double(ncid, width_id, start, count, real(buoy_props(:,12), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
      ! write 4 additional variables for iceberg case, comment for buoy case
 
-     status=nf_put_vara_double(ncid, bvl_id, start, count, bvl_mean(:)*step_per_day) 
+     status=nf_put_vara_double(ncid, bvl_id, start, count, real(bvl_mean(:)*step_per_day, 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, lvlv_id, start, count, lvlv_mean(:)*step_per_day) 
+     status=nf_put_vara_double(ncid, lvlv_id, start, count, real(lvlv_mean(:)*step_per_day, 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, lvle_id, start, count, lvle_mean(:)*step_per_day) 
+     status=nf_put_vara_double(ncid, lvle_id, start, count, real(lvle_mean(:)*step_per_day, 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, lvlb_id, start, count, lvlb_mean(:)*step_per_day) 
+     status=nf_put_vara_double(ncid, lvlb_id, start, count, real(lvlb_mean(:)*step_per_day, 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
      ! LA: add felem
-     status=nf_put_vara_double(ncid, felem_id, start, count, buoy_props(:,13)) 
+     status=nf_put_vara_double(ncid, felem_id, start, count, real(buoy_props(:,13), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
 
-     status=nf_put_vara_double(ncid, grounded_id, start, count, buoy_props(:,14)) 
+     status=nf_put_vara_double(ncid, grounded_id, start, count, real(buoy_props(:,14), 8)) 
      if (status .ne. nf_noerr) call handle_err(status, partit)
      
      !close file

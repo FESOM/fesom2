@@ -122,7 +122,7 @@ save
   real,dimension(:), allocatable:: arr_block
   integer,dimension(:), allocatable:: elem_block
   integer,dimension(:), allocatable:: pe_block
-  real(real64), dimension(:), allocatable:: elem_area_glob
+  real(kind=WP), dimension(:), allocatable:: elem_area_glob
   ! corners (rotated lon/lat [rad]) and cavity rejection of the halo elements
   ! (myDim_elem2D+1 onwards), so the element search can follow an iceberg
   ! into a neighbour's element
@@ -144,10 +144,6 @@ save
  integer, intent(in) :: elem
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(in), target :: partit
-#include "associate_mesh_def.h"
-#include "associate_part_def.h"
-#include "associate_mesh_ass.h"
-#include "associate_part_ass.h"
 
 if (use_cavity) then
 ! kh 09.08.21 change index_nod2d -> bc_index_nod2d?
@@ -167,10 +163,6 @@ endif
  integer, intent(in) :: elem
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
-#include "associate_mesh_def.h"
-#include "associate_part_def.h"
-#include "associate_mesh_ass.h"
-#include "associate_part_ass.h"
 
 if (use_cavity) then
 ! kh 09.08.21 change index_nod2d -> bc_index_nod2d?

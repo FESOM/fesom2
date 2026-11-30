@@ -9,7 +9,6 @@ time: "00:10:00"
 
 namelist.config:
     timestep:
-        step_per_day: 72
         run_length: 1
         run_length_unit: "d"
     restart_log:
@@ -83,8 +82,8 @@ namelist.io:
 
 fcheck:
     salt: 35.0
-    temp: 14.32970841652409
-    sst: 18.939699613844834
-    u: 0.027431673113900858
-    v: -0.0008870790453674198
+    temp: 14.329708885952012
+    sst: 18.93970086383558
+    u: 0.02759012385044227
+    v: -0.0008576519648751435
 

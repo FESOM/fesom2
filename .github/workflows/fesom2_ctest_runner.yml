@@ -1,5 +1,10 @@
 name: FESOM2 CTest Framework (Native Runner)
 
+# This workflow tests FESOM2 core functionality using local meshes only.
+# It skips remote mesh tests to avoid external dependencies in CI.
+# For full testing including remote meshes, run locally with:
+# ./configure.sh ubuntu -DBUILD_TESTING=ON -DBUILD_MESHDIAG=ON -DBUILD_MESHPARTITIONER=ON
+
 # Controls when the action will run
 on:
   # Triggers the workflow on push or pull request events
@@ -44,8 +49,12 @@ on:
 # A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
   ctest_framework:
-    # Run directly on Ubuntu runner
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    # Same image fesom2_build_tests.yml uses. It already provides gcc/gfortran
+    # 11.4, cmake 3.22, OpenMPI 4.1.2 and netCDF 4.8.1 / netCDF-Fortran 4.5.4
+    # under /usr, which is what NETCDF_ROOT below expects.
+    container: ghcr.io/fesom/fesom2_docker:fesom2_ci-master
     
     env:
       # Set environment variables for the build
@@ -58,47 +67,11 @@ jobs:
       # Checks-out your repository under $GITHUB_WORKSPACE
       - name: Checkout repository
         uses: actions/checkout@v4
-      
-      - name: Install system dependencies
+
+      - name: Git safe directory
         run: |
-          echo "Installing FESOM2 dependencies..."
-          sudo apt-get update
-          sudo apt-get install -y \
-            gcc \
-            gfortran \
-            g++ \
-            cmake \
-            make \
-            openmpi-bin \
-            libopenmpi-dev \
-            libnetcdf-dev \
-            libnetcdff-dev \
-            pkg-config \
-            git \
-            wget \
-            ca-certificates \
-            gnupg \
-            lsb-release
-          
-          echo "Installing CMake 3.25+ from Kitware repository..."
-          # Add Kitware's signing key
-          wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null | gpg --dearmor - | sudo tee /etc/apt/trusted.gpg.d/kitware.gpg >/dev/null
-          
-          # Add Kitware repository
-          echo "deb https://apt.kitware.com/ubuntu/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
-          
-          # Update package list and install latest CMake
-          sudo apt-get update
-          sudo apt-get install -y cmake
-          
-          echo "Verifying installations..."
-          gcc --version
-          gfortran --version
-          mpirun --version
-          cmake --version
-          pkg-config --modversion netcdf
-          pkg-config --modversion netcdf-fortran
-          
+          git config --global --add safe.directory ${PWD}
+
       - name: Set up environment variables
         run: |
           echo "Setting up environment for FESOM2 build..."
@@ -128,7 +101,8 @@ jobs:
           cmake \
             -DCMAKE_BUILD_TYPE=${{ github.event.inputs.build_type || 'Release' }} \
             -DBUILD_TESTING=ON \
-            -DENABLE_INTEGRATION_TESTS=ON \
+            -DBUILD_MESHDIAG=ON \
+            -DBUILD_MESHPARTITIONER=ON \
             -DENABLE_MPI_TESTS=ON \
             -DTEST_TIMEOUT=${{ github.event.inputs.test_timeout || '600' }} \
             -DCMAKE_C_COMPILER=gcc \
@@ -154,7 +128,7 @@ jobs:
           
           echo "Build completed successfully"
           
-          # Verify executable exists
+          # Verify executables exist
           if [ -f "bin/fesom.x" ]; then
             echo "✅ FESOM2 executable created successfully"
             ls -la bin/fesom.x
@@ -162,6 +136,20 @@ jobs:
             echo "❌ FESOM2 executable not found"
             find . -name "fesom.x" -type f || echo "No fesom.x found anywhere"
             exit 1
+          fi
+          
+          if [ -f "bin/fesom_meshdiag" ]; then
+            echo "✅ FESOM2 meshdiag executable created successfully"
+            ls -la bin/fesom_meshdiag
+          else
+            echo "⚠️ FESOM2 meshdiag executable not found"
+          fi
+          
+          if [ -f "bin/fesom_meshpart" ]; then
+            echo "✅ FESOM2 mesh partitioner executable created successfully" 
+            ls -la bin/fesom_meshpart
+          else
+            echo "⚠️ FESOM2 mesh partitioner executable not found"
           fi
             
       - name: List available tests
@@ -193,9 +181,9 @@ jobs:
         continue-on-error: ${{ github.event.inputs.continue_on_test_failure == 'true' || github.event.inputs.continue_on_test_failure == '' }}
         run: |
           cd build
-          echo "Running FESOM2 test suite..."
+          echo "Running selected FESOM2 tests..."
           
-          # Set test pattern if provided
+          # Set test pattern if provided via workflow dispatch
           TEST_PATTERN="${{ github.event.inputs.test_pattern }}"
           
           # Configure test execution parameters
@@ -205,8 +193,21 @@ jobs:
             echo "Running tests matching pattern: $TEST_PATTERN"
             ctest $CTEST_ARGS -R "$TEST_PATTERN"
           else
-            echo "Running all available tests"
-            ctest $CTEST_ARGS
+            echo "Running core integration tests:"
+            echo "- integration_pi_mpi2"
+            echo "- integration_pi_mpi8"
+            echo "- integration_pi_cavity_mpi2"
+            echo "- integration_pi_jra_mpi2"
+            echo "- integration_pi_cvmix_tke_mpi2"
+            echo "- integration_pi_cvmix_kpp_mpi2"
+            echo "- integration_meshdiag_pi_mpi2"
+            echo "- meshpartitioner_partition_local_pi_mesh_4"
+            echo "- integration_pi_fresh_hier_1x2_mpi2_omp2"
+
+            # Run only the core local tests (skip remote tests in CI to avoid external dependencies).
+            # NOTE: this is an explicit allow-list on purpose -- new local tests must be added here
+            # deliberately to gate merges (they do not auto-run). Keep it in sync with tests/integration.
+            ctest $CTEST_ARGS -R "(integration_pi_mpi2|integration_pi_mpi8|integration_pi_cavity_mpi2|integration_pi_jra_mpi2|integration_pi_cvmix_tke_mpi2|integration_pi_cvmix_kpp_mpi2|integration_meshdiag_pi_mpi2|meshpartitioner_partition_local_pi_mesh_4|integration_pi_fresh_hier_1x2_mpi2_omp2)"
           fi
           
           # Capture exit code

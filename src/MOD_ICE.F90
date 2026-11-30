@@ -33,7 +33,12 @@ TYPE T_ICE_WORK
     real(kind=WP), allocatable, dimension(:)    :: fct_massmatrix
     real(kind=WP), allocatable, dimension(:)    :: sigma11, sigma12, sigma22
     real(kind=WP), allocatable, dimension(:)    :: eps11, eps12, eps22
-    real(kind=WP), allocatable, dimension(:)    :: ice_strength, inv_areamass, inv_mass
+    real(kind=WP), allocatable, dimension(:)    :: inv_areamass, inv_mass
+    ! ice_strength: canonical Hibler (1979) ice strength P = P*·h·exp(-C(1-A))
+    ! evaluated at nodes from m_ice and a_ice. Exposed to def_stream as the
+    ! 'strength_ice' output. EVP/mEVP/aEVP all evaluate the per-element strength
+    ! inline from this nodal field; no per-element cache is kept.
+    real(kind=WP), allocatable, dimension(:)    :: ice_strength
     !___________________________________________________________________________
     contains
         procedure WRITE_T_ICE_WORK
@@ -45,7 +50,10 @@ END TYPE T_ICE_WORK
 ! set work array derived type for ice
 TYPE T_ICE_THERMO
     !___________________________________________________________________________
-    real(kind=WP), allocatable, dimension(:)    :: t_skin, thdgr, thdgrsn, thdgr_old, ustar
+    real(kind=WP), allocatable, dimension(:)    :: t_skin, thdgr, thdgrsn, thdgra, thdgr_old, ustar
+    real(kind=WP), allocatable, dimension(:)    :: dyngr, dyngrsn, dyngra ! dynamic growth of: ice, snow, area (cmip6 variable for letti!)
+    ! melt pond variables
+    real(kind=WP), allocatable, dimension(:)    :: apnd, hpnd, ipnd  ! pond area fraction, depth, ice thickness
     !___________________________________________________________________________
     real(kind=WP) :: rhoair=1.3  , inv_rhoair=1./1.3  ! Air density & inverse ,  LY2004 !1.3 AOMIP
     real(kind=WP) :: rhowat=1025., inv_rhowat=1./1025.! Water density & inverse
@@ -57,8 +65,8 @@ TYPE T_ICE_THERMO
 !     real(kind=WP) :: cc=rhowat*4190.0  ! Volumetr. heat cap. of water [J/m**3/K](cc = rhowat*cp_water)
 !     real(kind=WP) :: cl=rhoice*3.34e5  ! Volumetr. latent heat of ice fusion [J/m**3](cl=rhoice*Lf)
 ! --> cl and cc are setted in subroutine ice_init(...)
-    real(kind=WP) :: cc=1025.*4190.0  ! Volumetr. heat cap. of water [J/m**3/K](cc = rhowat*cp_water)
-    real(kind=WP) :: cl=910.*3.34e5  ! Volumetr. latent heat of ice fusion [J/m**3](cl=rhoice*Lf)
+    real(kind=WP) :: cc=1025.*4190.0   ! Volumetr. heat cap. of water [J/m**3/K](cc = rhowat*cp_water)
+    real(kind=WP) :: cl=910.*3.34e5    ! Volumetr. latent heat of ice fusion [J/m**3](cl=rhoice*Lf)
     real(kind=WP) :: clhw=2.501e6      ! Specific latent heat [J/kg]: water	-> water vapor
     real(kind=WP) :: clhi=2.835e6      !                              sea ice-> water vapor
     real(kind=WP) :: tmelt=273.15      ! 0 deg C expressed in K
@@ -71,7 +79,8 @@ TYPE T_ICE_THERMO
     real(kind=WP) :: con= 2.1656, consn = 0.31 ! Thermal conductivities: ice & snow; W/m/K
     real(kind=WP) :: Sice = 4.0        ! Ice salinity 3.2--5.0 ppt.
     real(kind=WP) :: h0=0.5	           ! Lead closing parameter [m] for Nothern Hemisphere! 0.5
-    real(kind=WP) :: h0_s=0.5	           ! Lead closing parameter [m] for Southern Hemisphere! 0.5
+    real(kind=WP) :: h0_s=0.5	       ! Lead closing parameter [m] for Southern Hemisphere! 0.5
+    ! (coupled, ice_thermo_cpl.F90: h0/h0_s are the lower bound of a thickness-dependent value)
     real(kind=WP) :: emiss_ice=0.97    ! Emissivity of Snow/Ice,
     real(kind=WP) :: emiss_wat=0.97    ! Emissivity of open water
     real(kind=WP) :: albsn = 0.81      ! Albedo: frozen snow
@@ -79,13 +88,26 @@ TYPE T_ICE_THERMO
     real(kind=WP) :: albi  = 0.70      !         frozen ice
     real(kind=WP) :: albim = 0.68      !         melting ice
     real(kind=WP) :: albw  = 0.066     !         open water, LY2004
-
+    ! Smooth snow→bare-ice albedo blend; alpha_snow = tanh(hsn/h_snowscale).
+    ! 0 (default) keeps the legacy step function at hsn > 1 mm.
+    ! Typical CICE-style values are 0.02-0.05 m.
+    real(kind=WP) :: h_snowscale = 0.0_WP
+    ! Coupled snow melt on sea ice requires a surface temperature above 273 K
+    ! (.true., legacy). .false. melts snow on the energy budget alone, as the
+    ! uncoupled branch does.
+    logical       :: snowmelt_tgate = .true.
+    ! Width [K] of a linear transition from frozen to melting snow and ice
+    ! albedo below 273.15 K. 0 (default) keeps the step at 273.15 K.
+    real(kind=WP) :: alb_tramp = 0.0_WP
+    real(kind=WP) :: h_ml  = 2.5_WP    ! thickness of uppermost layer deacides how much heat is available
 
     ! --- additional namelist parameters (Frank.Kauker(at)awi.de 2023/04/04)
     logical       :: snowdist=.true.   ! distribution of snow depth according to ice distribution
     logical       :: new_iclasses=.false. ! ice thickness distribution based on EM observations (Castro-Morales et al., JGR, 2013)
     integer       :: open_water_albedo=0  ! 0=standard; 1=taylor; 2=briegleb        
     REAL(kind=WP) :: c_melt=0.5        ! constant in concentration equation for melting conditions
+    ! --- melt pond parameters
+    logical       :: use_meltponds=.false. ! enable melt pond parameterization
     REAL(kind=WP) :: h_cutoff=3.0      ! cutoff thickness of thickness pdf
     REAL(kind=WP), DIMENSION(15) :: hpdf = (/ 0.066745491, 0.1462317, 0.17769822, 0.13131106, &
          0.11518432, 0.08514193, 0.06871303, 0.05592151, 0.04428673, 0.03584652, 0.02970195, 0.02469673, &
@@ -98,14 +120,19 @@ END TYPE T_ICE_THERMO
 !
 !_______________________________________________________________________________
 ! set work array derived type for ice
-#if defined (__oasis) || defined (__ifsinterface)
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac)
 TYPE T_ICE_ATMCOUPL
 
     !___________________________________________________________________________
     real(kind=WP), allocatable, dimension(:)    :: oce_flx_h, ice_flx_h, tmpoce_flx_h, tmpice_flx_h
-#if defined (__oifs) || defined (__ifsinterface)
+#if defined (__oifs) || defined (__ifsinterface) || defined(__yac)
     !___________________________________________________________________________
-    real(kind=WP), allocatable, dimension(:)    :: ice_alb, enthalpyoffuse, flx_qres, flx_qcon
+    real(kind=WP), allocatable, dimension(:)    :: ice_alb, enthalpyoffuse, runoff_liquid, runoff_solid, flx_qres, flx_qcon
+    ! ist anchor: ice surface temperature as ACTUALLY TRANSMITTED at the last
+    ! OASIS send -- the temperature OIFS evaluates its ice-tile fluxes at for
+    ! the coming coupling interval. Consumed by the implicit (dQ/dT-linearized)
+    ! surface-temperature solve in ice_thermo_cpl.F90 (ice_surftemp).
+    real(kind=WP), allocatable, dimension(:)    :: ist_ref
     ! !!! DONT FORGET ice_temp rhs_tempdiv rhs_temp is advected for oifs !!! --> becomes additional ice
     ! tracer in ice%data(4)%values
 #endif /* (__oifs)  */
@@ -114,7 +141,7 @@ TYPE T_ICE_ATMCOUPL
         procedure WRITE_T_ICE_ATMCOUPL
         procedure READ_T_ICE_ATMCOUPL
 END TYPE T_ICE_ATMCOUPL
-#endif /* (__oasis) */
+#endif /* (__oasis) || __ifsinterface|| __yac */ 
 
 !
 !
@@ -147,7 +174,7 @@ TYPE T_ICE
     !___________________________________________________________________________
     ! total number of ice tracers (default=3, 1=area, 2=mice, 3=msnow, (4=ice_temp)
 #if defined (__oifs) || defined (__ifsinterface)
-    integer                                     :: num_itracers=4
+    integer                                     :: num_itracers=6
 #else
 !    integer                                     :: num_itracers=3
     !------------------------------
@@ -169,12 +196,12 @@ TYPE T_ICE
 
     ! put thermodynamics arrays
     type(t_ice_thermo)                          :: thermo
-
-#if defined (__oasis) || defined (__ifsinterface)
+    
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac)
     !___________________________________________________________________________
     ! put ice arrays for coupled model
     type(t_ice_atmcoupl)                        :: atmcoupl
-#endif /* (__oasis) */
+#endif /* (__coupled: oasis or yac) || (__ifsinterface)*/ 
 
     !___________________________________________________________________________
     ! set ice model parameters:
@@ -194,7 +221,7 @@ TYPE T_ICE
     real(kind=WP)             :: c_aevp=0.15               ! 0.1--0.2, but should be adjusted experimentally
     ! --- Ice forcing averaging ---
     integer                   :: ice_ave_steps=1           !ice step=ice_ave_steps*oce_step
-    real(kind=WP)             :: cd_oce_ice = 5.5e-3       ! drag coef. oce - ice
+    real(kind=WP)             :: cd_oce_ice = 5.5e-3       ! drag coef. oce - ice 
     logical                   :: ice_free_slip=.false.
     integer                   :: whichEVP=0                ! 0=standart; 1=mEVP; 2=aEVP
 
@@ -273,7 +300,6 @@ subroutine WRITE_T_ICE_WORK(twork, unit)
     call write_bin_array(twork%eps11,        unit, iostat, iomsg)
     call write_bin_array(twork%eps12,        unit, iostat, iomsg)
     call write_bin_array(twork%eps22,        unit, iostat, iomsg)
-    call write_bin_array(twork%ice_strength, unit, iostat, iomsg)
     call write_bin_array(twork%inv_areamass, unit, iostat, iomsg)
     call write_bin_array(twork%inv_mass,     unit, iostat, iomsg)
 end subroutine WRITE_T_ICE_WORK
@@ -297,7 +323,6 @@ subroutine READ_T_ICE_WORK(twork, unit)
     call read_bin_array(twork%eps11,        unit, iostat, iomsg)
     call read_bin_array(twork%eps12,        unit, iostat, iomsg)
     call read_bin_array(twork%eps22,        unit, iostat, iomsg)
-    call read_bin_array(twork%ice_strength, unit, iostat, iomsg)
     call read_bin_array(twork%inv_areamass, unit, iostat, iomsg)
     call read_bin_array(twork%inv_mass,     unit, iostat, iomsg)
 end subroutine READ_T_ICE_WORK
@@ -316,6 +341,17 @@ subroutine WRITE_T_ICE_THERMO(ttherm, unit)
     call write_bin_array(ttherm%thdgrsn,      unit, iostat, iomsg)
     call write_bin_array(ttherm%thdgr_old,    unit, iostat, iomsg)
     call write_bin_array(ttherm%ustar,        unit, iostat, iomsg)
+    
+    ! melt pond variables
+    call write_bin_array(ttherm%apnd,         unit, iostat, iomsg)
+    call write_bin_array(ttherm%hpnd,         unit, iostat, iomsg)
+    call write_bin_array(ttherm%ipnd,         unit, iostat, iomsg)
+    
+    ! dynamic growth of: ice, snow, area (cmip6 variable for letti!)
+    call write_bin_array(ttherm%dyngr,        unit, iostat, iomsg)
+    call write_bin_array(ttherm%dyngrsn,      unit, iostat, iomsg)
+    call write_bin_array(ttherm%dyngra,       unit, iostat, iomsg)
+    
 end subroutine WRITE_T_ICE_THERMO
 
 ! Unformatted reading for T_ICE_WORK
@@ -330,12 +366,21 @@ subroutine READ_T_ICE_THERMO(ttherm, unit)
     call read_bin_array(ttherm%thdgrsn,      unit, iostat, iomsg)
     call read_bin_array(ttherm%thdgr_old,    unit, iostat, iomsg)
     call read_bin_array(ttherm%ustar,        unit, iostat, iomsg)
+    ! melt pond variables
+    call read_bin_array(ttherm%apnd,         unit, iostat, iomsg)
+    call read_bin_array(ttherm%hpnd,         unit, iostat, iomsg)
+    call read_bin_array(ttherm%ipnd,         unit, iostat, iomsg)
+    
+    ! dynamic growth of: ice, snow, area (cmip6 variable for letti!)
+    call read_bin_array(ttherm%dyngr,        unit, iostat, iomsg)
+    call read_bin_array(ttherm%dyngrsn,      unit, iostat, iomsg)
+    call read_bin_array(ttherm%dyngra,       unit, iostat, iomsg)
 end subroutine READ_T_ICE_THERMO
 !
 !
 !_______________________________________________________________________________
 ! Unformatted writing for T_ICE_ATMCOUPL
-#if defined (__oasis) || defined (__ifsinterface)
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac)
 subroutine WRITE_T_ICE_ATMCOUPL(tcoupl, unit)
     IMPLICIT NONE
     class(T_ICE_ATMCOUPL),  intent(in)     :: tcoupl
@@ -349,12 +394,15 @@ subroutine WRITE_T_ICE_ATMCOUPL(tcoupl, unit)
 #if defined (__oifs) || defined (__ifsinterface)
     call write_bin_array(tcoupl%ice_alb,        unit, iostat, iomsg)
     call write_bin_array(tcoupl%enthalpyoffuse, unit, iostat, iomsg)
+    call write_bin_array(tcoupl%runoff_liquid, unit, iostat, iomsg)
+    call write_bin_array(tcoupl%runoff_solid, unit, iostat, iomsg)
 #endif /* (__oifs) */
-end subroutine WRITE_T_ICE_ATMCOUPL
-#endif /* (__oasis) */
+
+end subroutine WRITE_T_ICE_ATMCOUPL  
+#endif /* (__coupled:oasis or yac)  || (__ifsinterface) */
 
 ! Unformatted reading for T_ICE_ATMCOUPL
-#if defined (__oasis) || defined (__ifsinterface)
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac)
 subroutine READ_T_ICE_ATMCOUPL(tcoupl, unit)
     IMPLICIT NONE
     class(T_ICE_ATMCOUPL),  intent(inout)  :: tcoupl
@@ -368,9 +416,11 @@ subroutine READ_T_ICE_ATMCOUPL(tcoupl, unit)
 #if defined (__oifs) || defined (__ifsinterface)
     call read_bin_array(tcoupl%ice_alb, unit, iostat, iomsg)
     call read_bin_array(tcoupl%enthalpyoffuse, unit, iostat, iomsg)
+    call read_bin_array(tcoupl%runoff_liquid, unit, iostat, iomsg)
+    call read_bin_array(tcoupl%runoff_solid, unit, iostat, iomsg)
 #endif /* (__oifs) */
 end subroutine READ_T_ICE_ATMCOUPL
-#endif /* (__oasis) */
+#endif /* (__coupled:oasis or yac) || (__ifsinterface) */
 !
 !
 !_______________________________________________________________________________
@@ -390,9 +440,9 @@ subroutine WRITE_T_ICE(ice, unit, iostat, iomsg)
     !___________________________________________________________________________
     call ice%thermo%WRITE_T_ICE_THERMO(unit)
     call ice%work%WRITE_T_ICE_WORK(unit)
-#if defined (__oasis) || defined (__ifsinterface)
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac)
     call ice%atmcoupl%WRITE_T_ICE_ATMCOUPL(unit)
-#endif /* (__oasis) */
+#endif /* (__coupled) */
 
     !___________________________________________________________________________
     write(unit, iostat=iostat, iomsg=iomsg) ice%pstar
@@ -463,9 +513,9 @@ subroutine READ_T_ICE(ice, unit, iostat, iomsg)
     !___________________________________________________________________________
     call ice%thermo%READ_T_ICE_THERMO(unit)
     call ice%work%READ_T_ICE_WORK(unit)
-#if defined (__oasis) || defined (__ifsinterface)
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac)
     call ice%atmcoupl%READ_T_ICE_ATMCOUPL(unit)
-#endif /* (__oasis) */
+#endif /* (__coupled) */
 
     !___________________________________________________________________________
     read(unit, iostat=iostat, iomsg=iomsg) ice%pstar
@@ -518,331 +568,3 @@ subroutine READ_T_ICE(ice, unit, iostat, iomsg)
 
 end subroutine READ_T_ICE
 END MODULE MOD_ICE
-!
-!
-!_______________________________________________________________________________
-! interface to initialise derived type for sea ice
-module ice_init_interface
-    interface
-        subroutine ice_init(ice, partit, mesh)
-        USE MOD_ICE
-        USE MOD_PARSUP
-        USE MOD_PARTIT
-        USE MOD_MESH
-        type(t_ice)   , intent(inout), target :: ice
-        type(t_partit), intent(inout), target :: partit
-        type(t_mesh)  , intent(inout), target :: mesh
-        end subroutine ice_init
-    end interface
-end module ice_init_interface
-!
-!
-!_______________________________________________________________________________
-! initialise derived type for sea ice
-subroutine ice_init(ice, partit, mesh)
-    USE MOD_ICE
-    USE MOD_PARTIT
-    USE MOD_PARSUP
-    USE MOD_MESH
-    USE o_param, only: WP
-    IMPLICIT NONE
-    type(t_ice)   , intent(inout), target :: ice
-    type(t_partit), intent(inout), target :: partit
-    type(t_mesh)  , intent(inout), target :: mesh
-    !___________________________________________________________________________
-    integer        :: elem_size, node_size, n, ed(2)
-    integer, save  :: nm_unit  = 105       ! unit to open namelist file, skip 100-102 for cray
-    integer        :: iost
-    !___________________________________________________________________________
-    ! define ice namelist parameter
-    integer        :: whichEVP, evp_rheol_steps, ice_ave_steps
-    real(kind=WP)  :: Pstar, ellipse, c_pressure, delta_min, ice_gamma_fct, &
-                      ice_diff, theta_io, alpha_evp, beta_evp, c_aevp, Cd_oce_ice
-    namelist /ice_dyn/ whichEVP, Pstar, ellipse, c_pressure, delta_min, evp_rheol_steps, &
-                       Cd_oce_ice, ice_gamma_fct, ice_diff, theta_io, ice_ave_steps, &
-                       alpha_evp, beta_evp, c_aevp
-    logical        :: snowdist, new_iclasses
-    integer        :: open_water_albedo, iclasses
-    real(kind=WP)  :: Sice, h0, h0_s, emiss_ice, emiss_wat, albsn, albsnm, albi, &
-                      albim, albw, con, consn, hmin, armin, c_melt, h_cutoff
-    namelist /ice_therm/ Sice, iclasses, h0, h0_s, hmin, armin,  emiss_ice, emiss_wat, albsn, albsnm, albi, &
-                         albim, albw, con, consn,  snowdist, new_iclasses, open_water_albedo, c_melt, h_cutoff
-    !___________________________________________________________________________
-    ! pointer on necessary derived types
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
-
-    !___________________________________________________________________________
-    ! open and read namelist.ice for I/O
-        open(unit=nm_unit, file='namelist.ice', form='formatted', access='sequential', status='old', iostat=iost )
-    if (iost == 0) then
-        if (mype==0) write(*,*) '     file   : ', 'namelist.ice',' open ok'
-    else
-        if (mype==0) write(*,*) 'ERROR: --> bad opening file   : ', 'namelist.ice',' ; iostat=',iost
-        call par_ex(partit%MPI_COMM_FESOM, partit%mype)
-        stop
-    end if
-    read(nm_unit, nml=ice_dyn  , iostat=iost)
-    read(nm_unit, nml=ice_therm, iostat=iost)
-    close(nm_unit)
-
-    !___________________________________________________________________________
-    ! set parameters in ice derived type from namelist.ice --> namelist /ice_dyn/
-    ice%whichEVP        = whichEVP
-    ice%pstar           = Pstar
-    ice%ellipse         = ellipse
-    ice%c_pressure      = c_pressure
-    ice%delta_min       = delta_min
-    ice%evp_rheol_steps = evp_rheol_steps
-    ice%cd_oce_ice      = Cd_oce_ice
-    ice%ice_gamma_fct   = ice_gamma_fct
-    ice%ice_diff        = ice_diff
-    ice%theta_io        = theta_io
-    ice%ice_ave_steps   = ice_ave_steps
-    ice%alpha_evp       = alpha_evp
-    ice%beta_evp        = beta_evp
-    ice%c_aevp          = c_aevp
-
-    ! set parameters in ice derived type from namelist.ice --> namelist /ice_therm/
-    ice%thermo%con      = con
-    ice%thermo%consn    = consn
-    ice%thermo%Sice     = Sice
-    ice%thermo%iclasses = iclasses
-    ice%thermo%h0       = h0
-    ice%thermo%h0_s     = h0_s
-    ice%thermo%hmin     = hmin
-    ice%thermo%armin    = armin
-    ice%thermo%emiss_ice= emiss_ice
-    ice%thermo%emiss_wat= emiss_wat
-    ice%thermo%albsn    = albsn
-    ice%thermo%albsnm   = albsnm
-    ice%thermo%albi     = albi
-    ice%thermo%albim    = albim
-    ice%thermo%albw     = albw
-    ice%thermo%snowdist = snowdist
-    ice%thermo%new_iclasses=new_iclasses
-    ice%thermo%open_water_albedo=open_water_albedo
-    ice%thermo%c_melt   = c_melt
-    ice%thermo%h_cutoff = h_cutoff    
-    ice%thermo%cc       =ice%thermo%rhowat*4190.0  ! Volumetr. heat cap. of water [J/m**3/K](cc = rhowat*cp_water)
-    ice%thermo%cl       =ice%thermo%rhoice*3.34e5  ! Volumetr. latent heat of ice fusion [J/m**3](cl=rhoice*Lf)
-
-    !___________________________________________________________________________
-    ! define local vertice & elem array size
-    elem_size=myDim_elem2D+eDim_elem2D
-    node_size=myDim_nod2D +eDim_nod2D
-
-    !___________________________________________________________________________
-    ! allocate/initialise arrays in ice derived type
-    ! initialise velocity and stress related arrays in ice derived type
-    allocate(ice%uice(                 node_size))
-    allocate(ice%uice_rhs(             node_size))
-    allocate(ice%uice_old(             node_size))
-    allocate(ice%vice(                 node_size))
-    allocate(ice%vice_rhs(             node_size))
-    allocate(ice%vice_old(             node_size))
-    allocate(ice%stress_atmice_x(      node_size))
-    allocate(ice%stress_iceoce_x(      node_size))
-    allocate(ice%stress_atmice_y(      node_size))
-    allocate(ice%stress_iceoce_y(      node_size))
-    allocate(ice%h_ice          (      node_size))
-    allocate(ice%h_snow         (      node_size))    
-    ice%uice            = 0.0_WP
-    ice%uice_rhs        = 0.0_WP
-    ice%uice_old        = 0.0_WP
-    ice%stress_atmice_x = 0.0_WP
-    ice%stress_iceoce_x = 0.0_WP
-    ice%vice            = 0.0_WP
-    ice%vice_rhs        = 0.0_WP
-    ice%vice_old        = 0.0_WP
-    ice%stress_atmice_y = 0.0_WP
-    ice%stress_iceoce_y = 0.0_WP
-    ice%h_ice           = 0.0_WP
-    ice%h_snow          = 0.0_WP    
-    if (ice%whichEVP /= 0) then
-        allocate(ice%uice_aux(         node_size))
-        allocate(ice%vice_aux(         node_size))
-        ice%uice_aux    = 0.0_WP
-        ice%vice_aux    = 0.0_WP
-    end if
-    if (ice%whichEVP == 2) then
-        allocate(ice%alpha_evp_array(  node_size))
-        allocate(ice%beta_evp_array(   node_size))
-        ice%alpha_evp_array = ice%alpha_evp
-        ice%beta_evp_array  = ice%alpha_evp
-    end if
-
-    !___________________________________________________________________________
-    ! initialise surface ocean arrays in ice derived type
-    allocate(ice%srfoce_u(             node_size))
-    allocate(ice%srfoce_v(             node_size))
-    allocate(ice%srfoce_temp(          node_size))
-    allocate(ice%srfoce_salt(          node_size))
-    allocate(ice%srfoce_ssh(           node_size))
-    ice%srfoce_u         = 0.0_WP
-    ice%srfoce_v         = 0.0_WP
-    ice%srfoce_temp      = 0.0_WP
-    ice%srfoce_salt      = 0.0_WP
-    ice%srfoce_ssh       = 0.0_WP
-
-    allocate(ice%flx_fw(node_size))
-    allocate(ice%flx_h( node_size))
-    ice%flx_fw           = 0.0_WP
-    ice%flx_h            = 0.0_WP
-    
-    !___________________________________________________________________________
-    ! initialse data array of ice derived type containing "ice tracer" that have
-    ! to be advected: a_ice (index=1), m_ice (index=2), m_snow (index=3),
-    ! ice_temp (index=4, only when coupled)
-    allocate(ice%data(ice%num_itracers))
-    do n = 1, ice%num_itracers
-        allocate(ice%data(n)%values(    node_size))
-        allocate(ice%data(n)%values_old(node_size))
-        allocate(ice%data(n)%values_rhs(node_size))
-        allocate(ice%data(n)%values_div_rhs(node_size))
-        allocate(ice%data(n)%dvalues(   node_size))
-        allocate(ice%data(n)%valuesl(   node_size))
-        ice%data(n)%ID             = n
-        ice%data(n)%values         = 0.0_WP
-        ice%data(n)%values_old     = 0.0_WP
-        ice%data(n)%values_rhs     = 0.0_WP
-        ice%data(n)%values_div_rhs = 0.0_WP
-        ice%data(n)%dvalues        = 0.0_WP
-        ice%data(n)%valuesl        = 0.0_WP
-        if (n==4) ice%data(n)%values = 265.15_WP
-    end do
-
-    !___________________________________________________________________________
-    ! initialse work array of ice derived type
-    allocate(ice%work%fct_tmax(        node_size))
-    allocate(ice%work%fct_tmin(        node_size))
-    allocate(ice%work%fct_plus(        node_size))
-    allocate(ice%work%fct_minus(       node_size))
-    allocate(ice%work%fct_fluxes(      elem_size, 3))
-    ice%work%fct_tmax    = 0.0_WP
-    ice%work%fct_tmin    = 0.0_WP
-    ice%work%fct_plus    = 0.0_WP
-    ice%work%fct_minus   = 0.0_WP
-    ice%work%fct_fluxes  = 0.0_WP
-
-    allocate(ice%work%fct_massmatrix(sum(nn_num(1:myDim_nod2D))))
-    ice%work%fct_massmatrix = 0.0_WP
-
-    allocate(ice%work%sigma11(         elem_size))
-    allocate(ice%work%sigma12(         elem_size))
-    allocate(ice%work%sigma22(         elem_size))
-    allocate(ice%work%eps11(           elem_size))
-    allocate(ice%work%eps12(           elem_size))
-    allocate(ice%work%eps22(           elem_size))
-    ice%work%sigma11     = 0.0_WP
-    ice%work%sigma12     = 0.0_WP
-    ice%work%sigma22     = 0.0_WP
-    ice%work%eps11       = 0.0_WP
-    ice%work%eps12       = 0.0_WP
-    ice%work%eps22       = 0.0_WP
-
-    allocate(ice%work%ice_strength(    elem_size))
-    allocate(ice%work%inv_areamass(    node_size))
-    allocate(ice%work%inv_mass(        node_size))
-    ice%work%ice_strength= 0.0_WP
-    ice%work%inv_areamass= 0.0_WP
-    ice%work%inv_mass    = 0.0_WP
-
-    !___________________________________________________________________________
-    ! initialse thermo array of ice derived type
-    allocate(ice%thermo%ustar(         node_size))
-    allocate(ice%thermo%t_skin(        node_size))
-    allocate(ice%thermo%thdgr(         node_size))
-    allocate(ice%thermo%thdgrsn(       node_size))
-    allocate(ice%thermo%thdgr_old(     node_size))
-    ice%thermo%ustar     = 0.0_WP
-    ice%thermo%t_skin    = 0.0_WP
-    ice%thermo%thdgr     = 0.0_WP
-    ice%thermo%thdgrsn   = 0.0_WP
-    ice%thermo%thdgr_old = 0.0_WP
-
-    !___________________________________________________________________________
-    ! initialse coupling array of ice derived type
-#if defined (__oasis) || defined (__ifsinterface)
-    allocate(ice%atmcoupl%oce_flx_h(     node_size))
-    allocate(ice%atmcoupl%ice_flx_h(     node_size))
-    allocate(ice%atmcoupl%tmpoce_flx_h(  node_size))
-    allocate(ice%atmcoupl%tmpice_flx_h(  node_size))
-    ice%atmcoupl%oce_flx_h     = 0.0_WP
-    ice%atmcoupl%ice_flx_h     = 0.0_WP
-    ice%atmcoupl%tmpoce_flx_h  = 0.0_WP
-    ice%atmcoupl%tmpice_flx_h  = 0.0_WP
-#if defined (__oifs) || defined (__ifsinterface)
-    allocate(ice%atmcoupl%ice_alb(       node_size))
-    allocate(ice%atmcoupl%enthalpyoffuse(node_size))
-    ice%atmcoupl%ice_alb       = 0.6_WP
-    ice%atmcoupl%enthalpyoffuse= 0.0_WP
-    allocate(ice%atmcoupl%flx_qres(node_size))
-    allocate(ice%atmcoupl%flx_qcon(node_size))
-    ice%atmcoupl%flx_qres      = 0.0_WP    
-    ice%atmcoupl%flx_qcon      = 0.0_WP
-#endif /* (__oifs) */
-#endif /* (__oasis) */
-
-    !___________________________________________________________________________
-    ! --> took from oce_mesh.F90 --> subroutine mesh_auxiliary_arrays(partit, mesh)
-    ! to here since namelist.ice is now read in ice_init where whichEVP is not available
-    ! when  mesh_auxiliary_arrays is called
-    !array of 2D boundary conditions is used in ice_maEVP
-    
-    ! LA 2023-05-24 initiate bc_index_nod2D also for whichEVP==0
-        allocate(mesh%bc_index_nod2D(myDim_nod2D+eDim_nod2D))
-        mesh%bc_index_nod2D=1._WP
-        do n=1, myDim_edge2D
-            ed=mesh%edges(:, n)
-            if (myList_edge2D(n) <= mesh%edge2D_in) cycle
-            mesh%bc_index_nod2D(ed)=0._WP
-        end do
-    
-end subroutine ice_init  
-!
-!
-!
-!
-!
-!_______________________________________________________________________________
-! initialise derived type for sea ice
-subroutine ice_init_toyocean_dummy(ice, partit, mesh)
-    USE MOD_ICE
-    USE MOD_PARTIT
-    USE MOD_PARSUP
-    USE MOD_MESH
-    USE o_param, only: WP
-    IMPLICIT NONE
-    type(t_ice)   , intent(inout), target :: ice
-    type(t_partit), intent(inout), target :: partit
-    type(t_mesh)  , intent(in)   , target :: mesh
-    !___________________________________________________________________________
-    integer        :: node_size, n
-    !___________________________________________________________________________
-    ! pointer on necessary derived types
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
-
-    !___________________________________________________________________________
-    ! define local vertice & elem array size
-    node_size=myDim_nod2D+eDim_nod2D
-
-    !___________________________________________________________________________
-    ! allocate/initialise arrays in ice derived type
-    ! initialise velocity and stress related arrays in ice derived type
-    allocate(ice%uice(                  node_size))
-    allocate(ice%vice(                  node_size))
-    ice%uice               = 0.0_WP
-    ice%vice               = 0.0_WP
-    allocate(ice%data(ice%num_itracers))
-    do n = 1, ice%num_itracers
-        allocate(ice%data(n)%values(    node_size))
-        ice%data(n)%ID      = n
-        ice%data(n)%values  = 0.0_WP
-    end do
-end subroutine ice_init_toyocean_dummy

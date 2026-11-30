@@ -1,60 +1,27 @@
-module oce_adv_tra_driver_interfaces
-  interface
-   subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit, mesh)
-      use MOD_MESH
-      use MOD_TRACER
-      USE MOD_PARTIT
-      USE MOD_PARSUP
-      USE MOD_DYN
-      real(kind=WP),  intent(in),    target :: dt
-      integer,        intent(in)            :: tr_num
-      type(t_partit), intent(inout), target :: partit
-      type(t_mesh)  , intent(in)   , target :: mesh
-      type(t_tracer), intent(inout), target :: tracers
-      type(t_dyn)   , intent(inout), target :: dynamics
-      real(kind=WP),  intent(in)            :: vel(2, mesh%nl-1, partit%myDim_elem2D+partit%eDim_elem2D)
-      real(kind=WP),  intent(in), target    :: W(mesh%nl,    partit%myDim_nod2D+partit%eDim_nod2D)
-      real(kind=WP),  intent(in), target    :: WI(mesh%nl,   partit%myDim_nod2D+partit%eDim_nod2D)
-      real(kind=WP),  intent(in), target    :: WE(mesh%nl,   partit%myDim_nod2D+partit%eDim_nod2D)
-    end subroutine do_oce_adv_tra
-  end interface
-end module oce_adv_tra_driver_interfaces
+module oce_adv_tra_driver_module
+    USE MOD_MESH
+    USE MOD_TRACER
+    USE MOD_PARTIT
+    use par_support_module, only: par_abort
+    USE MOD_DYN
+    USE g_comm_auto
+    USE diagnostics, only: ldiag_DVD
+    use oce_adv_tra_hor_module, only: adv_tra_hor_upw1, adv_tra_hor_muscl, adv_tra_hor_mfct, adv_tra_hor_spbee
+    use oce_adv_tra_ver_module, only: adv_tra_vert_impl, adv_tra_ver_upw1, adv_tra_ver_qr4c, adv_tra_ver_ppm, adv_tra_ver_cdiff, adv_tra_ver_spbee
+    USE oce_adv_tra_fct_module, only: oce_adv_tra_fct_init, oce_tra_adv_fct
+    USE o_ARRAYS
 
-module oce_tra_adv_flux2dtracer_interface
-  interface
-    subroutine oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, flux_h, flux_v, partit, mesh, use_lo, ttf, lo)
-      !update the solution for vertical and horizontal flux contributions
-      use MOD_MESH
-      USE MOD_PARTIT
-      USE MOD_PARSUP
-      real(kind=WP), intent(in),    target :: dt
-      type(t_partit),intent(inout), target :: partit
-      type(t_mesh),  intent(in),    target :: mesh
-      real(kind=WP), intent(inout)      :: dttf_h(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
-      real(kind=WP), intent(inout)      :: dttf_v(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
-      real(kind=WP), intent(inout)      :: flux_h(mesh%nl-1, partit%myDim_edge2D)
-      real(kind=WP), intent(inout)      :: flux_v(mesh%nl,   partit%myDim_nod2D)
-      logical,       optional           :: use_lo
-      real(kind=WP), optional           :: ttf(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
-      real(kind=WP), optional           :: lo (mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
-    end subroutine oce_tra_adv_flux2dtracer
-  end interface
-end module oce_tra_adv_flux2dtracer_interface
+    implicit none
+
+    private
+    public :: do_oce_adv_tra, oce_tra_adv_flux2dtracer
+
+contains
+
 !
 !
 !===============================================================================
 subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit, mesh)
-    use MOD_MESH
-    use MOD_TRACER
-    USE MOD_PARTIT
-    USE MOD_PARSUP
-    USE MOD_DYN
-    use g_comm_auto
-    use diagnostics, only: ldiag_DVD
-    use oce_adv_tra_hor_interfaces
-    use oce_adv_tra_ver_interfaces
-    use oce_adv_tra_fct_interfaces
-    use oce_tra_adv_flux2dtracer_interface
     implicit none
     real(kind=WP),  intent(in),    target :: dt
     integer,        intent(in)            :: tr_num
@@ -69,14 +36,15 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
 
     real(kind=WP),  pointer, dimension (:,:)   :: pwvel
     real(kind=WP),  pointer, dimension (:,:)   :: ttf, ttfAB, fct_LO
-    real(kind=WP),  pointer, dimension (:,:)   :: adv_flux_hor, adv_flux_ver, dttf_h, dttf_v
+    real(kind=WP),  pointer, dimension (:,:)   :: adv_flux_hor, adv_flux_ver
+    real(kind=WP_full), pointer, dimension (:,:) :: fct_LO_tend, dttf_h, dttf_v
     real(kind=WP),  pointer, dimension (:,:)   :: fct_ttf_min, fct_ttf_max
     real(kind=WP),  pointer, dimension (:,:)   :: fct_plus, fct_minus
 
     integer,        pointer, dimension (:)     :: nboundary_lay
     real(kind=WP),  pointer, dimension (:,:,:) :: edge_up_dn_grad
 
-    integer       :: el(2), enodes(2), nz, n, e
+    integer       :: el(2), enodes(2), nz, n, e, k, edge
     integer       :: nl12, nu12, nl1, nl2, nu1, nu2
     real(kind=WP) :: cLO, cHO, deltaX1, deltaY1, deltaX2, deltaY2
     real(kind=WP) :: qc, qu, qd
@@ -85,15 +53,12 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
     real(kind=WP) :: opth, optv
     logical       :: do_zero_flux
 
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
     ttf             => tracers%data(tr_num)%values
     ttfAB           => tracers%data(tr_num)%valuesAB
     opth            =  tracers%data(tr_num)%tra_adv_ph
     optv            =  tracers%data(tr_num)%tra_adv_pv
     fct_LO          => tracers%work%fct_LO
+    fct_LO_tend     => tracers%work%fct_LO_tend
     adv_flux_ver    => tracers%work%adv_flux_ver
     adv_flux_hor    => tracers%work%adv_flux_hor
     edge_up_dn_grad => tracers%work%edge_up_dn_grad
@@ -119,9 +84,9 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
 #else
         !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #endif
-        do n=1, myDim_nod2D+eDim_nod2D
+        do n=1, partit%myDim_nod2D+partit%eDim_nod2D
            do nz=1, mesh%nl - 1
-              fct_LO(nz,n) = 0.0_WP
+              fct_LO_tend(nz,n) = 0.0_WP_full
            end do
         end do
 #ifndef ENABLE_OPENACC
@@ -130,25 +95,57 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
         !$ACC END PARALLEL LOOP
 #endif
 
+        ! Low-order tendency: each node gathers the horizontal fluxes of its incident edges
+        ! (mesh%nod_in_edge2D, sign +1 for the edge's first node, -1 for its second) in
+        ! ascending edge order, so the result does not depend on the number of threads.
+        ! (also the OpenACC version without atomics: reproducible gather, no host round trip)
+#if !defined(ENABLE_OPENACC) || defined(DISABLE_OPENACC_ATOMICS)
 #ifndef ENABLE_OPENACC
-!$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(e, enodes, el, nl1, nu1, nl2, nu2, nu12, nl12, nz)
+!$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(n, k, edge, el, nl1, nu1, nl2, nu2, nu12, nl12, nz)
+#else
+        !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) PRIVATE(k, edge, el, nl1, nu1, nl2, nu2, nu12, nl12, nz) VECTOR_LENGTH(acc_vl)
+#endif
+        do n=1, partit%myDim_nod2D+partit%eDim_nod2D
+            do k=1, mesh%nod_in_edge2D_num(n)
+                edge=mesh%nod_in_edge2D(k,n)
+                el=mesh%edge_tri(:,edge)
+                nl1=mesh%nlevels(el(1))-1
+                nu1=mesh%ulevels(el(1))
+                nl2=0
+                nu2=0
+                if(el(2)>0) then
+                    nl2=mesh%nlevels(el(2))-1
+                    nu2=mesh%ulevels(el(2))
+                end if
+                nl12 = max(nl1,nl2)
+                nu12 = nu1
+                if (nu2>0) nu12 = min(nu1,nu2)
+                do nz=nu12, nl12
+                    fct_LO_tend(nz, n)=fct_LO_tend(nz, n)+mesh%nod_in_edge2D_sgn(k,n)*real(adv_flux_hor(nz, edge), WP_full)
+                end do
+            end do
+        end do
+#ifndef ENABLE_OPENACC
+!$OMP END PARALLEL DO
+#else
+        !$ACC END PARALLEL LOOP
+#endif
 #else
 #if !defined(DISABLE_OPENACC_ATOMICS)
         !$ACC PARALLEL LOOP GANG PRIVATE(enodes, el) DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #else
-        !$ACC UPDATE SELF(fct_lo, adv_flux_hor)
+        !$ACC UPDATE SELF(fct_LO_tend, adv_flux_hor)
 #endif
-#endif
-        do e=1, myDim_edge2D
-            enodes=edges(:,e)
-            el=edge_tri(:,e)
-            nl1=nlevels(el(1))-1
-            nu1=ulevels(el(1))
+        do e=1, partit%myDim_edge2D
+            enodes=mesh%edges(:,e)
+            el=mesh%edge_tri(:,e)
+            nl1=mesh%nlevels(el(1))-1
+            nu1=mesh%ulevels(el(1))
             nl2=0
             nu2=0
             if(el(2)>0) then
-                nl2=nlevels(el(2))-1
-                nu2=ulevels(el(2))
+                nl2=mesh%nlevels(el(2))-1
+                nu2=mesh%ulevels(el(2))
             end if
 
             nl12 = max(nl1,nl2)
@@ -156,58 +153,52 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
             if (nu2>0) nu12 = min(nu1,nu2)
 
             !!PS do  nz=1, max(nl1, nl2)
-#ifndef ENABLE_OPENACC
-#if defined(_OPENMP)  && !defined(__openmp_reproducible)
-            call omp_set_lock(partit%plock(enodes(1)))
-#else
-!$OMP ORDERED
-#endif
-#else
 #if !defined(DISABLE_OPENACC_ATOMICS)
             !$ACC LOOP VECTOR
-#endif
 #endif
             do nz=nu12, nl12
 #if !defined(DISABLE_OPENACC_ATOMICS)
                !$ACC ATOMIC UPDATE
 #endif
 
-               fct_LO(nz, enodes(1))=fct_LO(nz, enodes(1))+adv_flux_hor(nz, e)
-#ifndef ENABLE_OPENACC
-#if defined(_OPENMP)  && !defined(__openmp_reproducible)
-            end do
-            call omp_unset_lock(partit%plock(enodes(1)))
-            call omp_set_lock  (partit%plock(enodes(2)))
-            do nz=nu12, nl12
-#endif
-#else
+               fct_LO_tend(nz, enodes(1))=fct_LO_tend(nz, enodes(1))+adv_flux_hor(nz, e)
 #if !defined(DISABLE_OPENACC_ATOMICS)
                !$ACC ATOMIC UPDATE
 #endif
-#endif
-               fct_LO(nz, enodes(2))=fct_LO(nz, enodes(2))-adv_flux_hor(nz, e)
+               fct_LO_tend(nz, enodes(2))=fct_LO_tend(nz, enodes(2))-adv_flux_hor(nz, e)
             end do
-#ifndef ENABLE_OPENACC
-#if defined(_OPENMP)  && !defined(__openmp_reproducible)
-            call omp_unset_lock(partit%plock(enodes(2)))
-#else
-!$OMP END ORDERED
-#endif
-#else
 #if !defined(DISABLE_OPENACC_ATOMICS)
             !$ACC END LOOP
 #endif
-#endif
         end do
-#ifndef ENABLE_OPENACC
-!$OMP END PARALLEL DO
-#else
 #if !defined(DISABLE_OPENACC_ATOMICS)
         !$ACC END PARALLEL LOOP
 #else
-        !$ACC UPDATE DEVICE(fct_lo)
+        !$ACC UPDATE DEVICE(fct_LO_tend)
 #endif
 #endif
+
+
+! O:G - tra_diag
+! LO solution
+! fct_LO is zero before adv_flux_hor
+! Up to now only horizontal
+! contribution
+ 
+
+!#if defined (__recom)
+        if (tracers%data(tr_num)%ltra_diag) then
+           do n=1, partit%myDim_nod2D+partit%eDim_nod2D
+              nu1 = mesh%ulevels_nod2D(n)
+              nl1 = mesh%nlevels_nod2D(n)
+              do nz = nu1, nl1-1
+                 ! Horizontal advection part for LO (FCT is .TRUE.) [mmol/m2/s];
+                 ! the anti-diffusive part is added at the end of do_oce_adv_tra
+                 tracers%work%tra_advhoriz(nz,n,tr_num) = fct_LO_tend(nz,n)/mesh%areasvol(nz,n)
+              end do
+           end do
+        end if
+!#endif
 
         ! compute the low order upwind vertical flux (explicit part only)
         ! zero the input/output flux before computation
@@ -217,15 +208,17 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
 #ifndef ENABLE_OPENACC
 !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(n, nu1, nl1, nz)
 #else
-        !$ACC PARALLEL LOOP GANG PRESENT(fct_LO) DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
+        !$ACC PARALLEL LOOP GANG PRESENT(fct_LO, fct_LO_tend) DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #endif
-        do n=1, myDim_nod2D
-            nu1 = ulevels_nod2D(n)
-            nl1 = nlevels_nod2D(n)
+        do n=1, partit%myDim_nod2D
+            nu1 = mesh%ulevels_nod2D(n)
+            nl1 = mesh%nlevels_nod2D(n)
             !!PS do  nz=1, nlevels_nod2D(n)-1
             !$ACC LOOP VECTOR
             do  nz= nu1, nl1-1
-                fct_LO(nz,n)=(ttf(nz,n)*hnode(nz,n)+(fct_LO(nz,n)+(adv_flux_ver(nz, n)-adv_flux_ver(nz+1, n)))*dt/areasvol(nz,n))/hnode_new(nz,n)
+                ! kept in flux form: LO*hnode_new-ttf*hnode is not precise enough in single precision
+                fct_LO_tend(nz,n)=(fct_LO_tend(nz,n)+(real(adv_flux_ver(nz, n), WP_full)-adv_flux_ver(nz+1, n)))*dt/mesh%areasvol(nz,n)
+                fct_LO(nz,n)=(ttf(nz,n)*mesh%hnode(nz,n)+fct_LO_tend(nz,n))/mesh%hnode_new(nz,n)
             end do
             !$ACC END LOOP
         end do
@@ -246,7 +239,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
             !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #endif
 !$OMP DO
-            do n=1, myDim_edge2D
+            do n=1, partit%myDim_edge2D
                 !$ACC LOOP VECTOR
                 do nz=1, mesh%nl - 1
                     tracers%work%dvd_trflx_hor(nz, n, tr_num) = adv_flux_hor(nz, n)
@@ -261,7 +254,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
 
             !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 !$OMP DO
-            do n=1, myDim_nod2D
+            do n=1, partit%myDim_nod2D
                 !$ACC LOOP VECTOR
                 do nz=1, mesh%nl
                     tracers%work%dvd_trflx_ver(nz, n, tr_num) = adv_flux_ver(nz, n)
@@ -277,14 +270,24 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
         end if 
 
 
+! O:G - tra_diag
+! LO solution
+! fct_LO is zero before adv_flux_ver
+! vertical contribution  
+
+!#if defined (__recom)
+        ! The vertical LO part is not stored separately: it is contained in
+        ! fct_LO_tend --> dttf_v and is taken from there at the end of do_oce_adv_tra
+!#endif
+
         !_______________________________________________________________________
 
         if (dynamics%use_wsplit) then !wvel/=wvel_e
             ! update for implicit contribution (w_split option)
 !when adv_tra_vert_impl is ported to ACC the UPDATEs below wont be needed!
-!$ACC UPDATE HOST(fct_LO)
-            call adv_tra_vert_impl(dt, wi, fct_LO, partit, mesh)
-!$ACC UPDATE DEVICE(fct_LO)
+!$ACC UPDATE HOST(fct_LO, fct_LO_tend)
+            call adv_tra_vert_impl(dt, wi, fct_LO, partit, mesh, fct_LO_tend)
+!$ACC UPDATE DEVICE(fct_LO, fct_LO_tend)
             ! compute the low order upwind vertical flux (full vertical velocity)
             ! zero the input/output flux before computation
             ! --> compute here low order part of vertical anti diffusive fluxes,
@@ -301,15 +304,15 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
     ! do horizontal tracer advection, in case of FCT high order solution
     SELECT CASE(trim(tracers%data(tr_num)%tra_adv_hor))
         CASE('MUSCL')
-            ! compute the untidiffusive horizontal flux (o_init_zero=.false.: input is the LO horizontal flux computed above)
+            ! compute the antidiffusive horizontal flux (o_init_zero=.false.: input is the LO horizontal flux computed above)
             call adv_tra_hor_muscl(vel, ttfAB, partit, mesh, opth,  adv_flux_hor, edge_up_dn_grad, nboundary_lay, o_init_zero=do_zero_flux)
         CASE('MFCT')
              call adv_tra_hor_mfct(vel, ttfAB, partit, mesh, opth,  adv_flux_hor, edge_up_dn_grad,                o_init_zero=do_zero_flux)
         CASE('UPW1')
              call adv_tra_hor_upw1(vel, ttfAB, partit, mesh,        adv_flux_hor,                                 o_init_zero=do_zero_flux)
         CASE DEFAULT !unknown
-            if (mype==0) write(*,*) 'Unknown horizontal advection type ',  trim(tracers%data(tr_num)%tra_adv_hor), '! Check your namelists!'
-            call par_ex(partit%MPI_COMM_FESOM, partit%mype, 1)
+            if (partit%mype==0) write(*,*) 'Unknown horizontal advection type ',  trim(tracers%data(tr_num)%tra_adv_hor), '! Check your namelists!'
+            call par_abort(partit%MPI_COMM_FESOM, partit%mype)
     END SELECT
     if (trim(tracers%data(tr_num)%tra_adv_lim)=='FCT') then
        pwvel=>w
@@ -326,12 +329,12 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
         CASE('CDIFF')
             call adv_tra_ver_cdiff(   pwvel, ttfAB, partit, mesh,       adv_flux_ver, o_init_zero=do_zero_flux)
         CASE('PPM')
-            call adv_tra_vert_ppm(dt, pwvel, ttfAB, partit, mesh,       adv_flux_ver, o_init_zero=do_zero_flux)
+            call adv_tra_ver_ppm(dt, pwvel, ttfAB, partit, mesh,       adv_flux_ver, o_init_zero=do_zero_flux)
         CASE('UPW1')
             call adv_tra_ver_upw1 (   pwvel, ttfAB, partit, mesh,       adv_flux_ver, o_init_zero=do_zero_flux)
         CASE DEFAULT !unknown
-            if (mype==0) write(*,*) 'Unknown vertical advection type ',  trim(tracers%data(tr_num)%tra_adv_ver), '! Check your namelists!'
-            call par_ex(partit%MPI_COMM_FESOM, partit%mype, 1)
+            if (partit%mype==0) write(*,*) 'Unknown vertical advection type ',  trim(tracers%data(tr_num)%tra_adv_ver), '! Check your namelists!'
+            call par_abort(partit%MPI_COMM_FESOM, partit%mype)
         ! --> be aware the vertical implicite part in case without FCT is done in
         !     oce_ale_tracer.F90 --> subroutine diff_ver_part_impl_ale(tr_num, partit, mesh)
         !     for do_wimpl=.true.
@@ -341,7 +344,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
     if (trim(tracers%data(tr_num)%tra_adv_lim)=='FCT') then
        !edge_up_dn_grad will be used as an auxuary array here
        call oce_tra_adv_fct(dt, ttf, fct_LO, adv_flux_hor, adv_flux_ver, fct_ttf_min, fct_ttf_max, fct_plus, fct_minus, edge_up_dn_grad, partit, mesh)
-       call oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, adv_flux_hor, adv_flux_ver, partit, mesh, use_lo=.TRUE., ttf=ttf, lo=fct_LO)
+       call oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, adv_flux_hor, adv_flux_ver, partit, mesh, lo_tend=fct_LO_tend)
     else
        call oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, adv_flux_hor, adv_flux_ver, partit, mesh)
     end if
@@ -357,7 +360,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
 !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(n, nz)
             !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 !$OMP DO
-            do n=1, myDim_edge2D
+            do n=1, partit%myDim_edge2D
                 !$ACC LOOP VECTOR
                 do nz=1, mesh%nl-1
                     tracers%work%dvd_trflx_hor(nz, n, tr_num) = tracers%work%dvd_trflx_hor(nz, n, tr_num) + adv_flux_hor(nz, n)
@@ -371,7 +374,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
             
             !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 !$OMP DO
-            do n=1, myDim_nod2D
+            do n=1, partit%myDim_nod2D
                 !$ACC LOOP VECTOR
                 do nz=1, mesh%nl
                     tracers%work%dvd_trflx_ver(nz, n, tr_num) = tracers%work%dvd_trflx_ver(nz, n, tr_num) + adv_flux_ver(nz, n)
@@ -390,7 +393,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
 !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(n, nz)
             !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 !$OMP DO
-            do n=1, myDim_edge2D
+            do n=1, partit%myDim_edge2D
                 !$ACC LOOP VECTOR
                 do nz=1, mesh%nl-1
                     tracers%work%dvd_trflx_hor(nz, n, tr_num) = adv_flux_hor(nz, n)
@@ -402,7 +405,7 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
             
             !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 !$OMP DO
-            do n=1, myDim_nod2D
+            do n=1, partit%myDim_nod2D
                 !$ACC LOOP VECTOR
                 do nz=1, mesh%nl
                     tracers%work%dvd_trflx_ver(nz, n, tr_num) = adv_flux_ver(nz, n)
@@ -416,52 +419,76 @@ subroutine do_oce_adv_tra(dt, vel, w, wi, we, tr_num, dynamics, tracers, partit,
         end if
     end if !-->if ((ldiag_DVD) .and. (tr_num<=2)) then 
     
+
+
+! O:G - tra_diag
+!#if defined (__recom)
+        if (tracers%data(tr_num)%ltra_diag) then
+        !_______________________________________________________________________
+           ! Budget terms in [mmol/m2/s]; hor_adv + ver_adv = total advective change.
+           ! With FCT, dttf_v = fct_LO_tend (the full LO change: horizontal + vertical,
+           ! incl. the w_split implicit part) + vertical anti-diffusive flux divergence,
+           ! and dttf_h = horizontal anti-diffusive flux divergence. tra_advhoriz holds
+           ! the horizontal LO rate from above, so
+           !    ver_adv = dttf_v/dt - LO_hor        hor_adv = LO_hor + dttf_h/dt
+           ! (dttf_v is only complete on myDim_nod2D)
+           if (trim(tracers%data(tr_num)%tra_adv_lim)=='FCT') then
+              do n=1, partit%myDim_nod2D
+                 nu1 = mesh%ulevels_nod2D(n)
+                 nl1 = mesh%nlevels_nod2D(n)
+                 do nz = nu1, nl1-1
+                    tracers%work%tra_advvert(nz,n,tr_num)  = dttf_v(nz,n)/dt - tracers%work%tra_advhoriz(nz,n,tr_num)
+                    tracers%work%tra_advhoriz(nz,n,tr_num) = tracers%work%tra_advhoriz(nz,n,tr_num) + dttf_h(nz,n)/dt
+                 end do
+              end do
+           else
+              do n=1, partit%myDim_nod2D
+                 nu1 = mesh%ulevels_nod2D(n)
+                 nl1 = mesh%nlevels_nod2D(n)
+                 do nz = nu1, nl1-1
+                    ! (FCT .FALSE.)
+                    tracers%work%tra_advhoriz(nz,n,tr_num) = dttf_h(nz,n)/dt
+                    tracers%work%tra_advvert (nz,n,tr_num) = dttf_v(nz,n)/dt
+                 end do
+              end do
+           end if
+        end if
+!#endif
+
 end subroutine do_oce_adv_tra
 !
 !
 !===============================================================================
-subroutine oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, flux_h, flux_v, partit, mesh, use_lo, ttf, lo)
-    use MOD_MESH
-    use o_ARRAYS
-    USE MOD_PARTIT
-    USE MOD_PARSUP
-    use g_comm_auto
+subroutine oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, flux_h, flux_v, partit, mesh, lo_tend)
     implicit none
     real(kind=WP), intent(in),    target :: dt
     type(t_partit),intent(inout), target :: partit
     type(t_mesh),  intent(in),    target :: mesh
-    real(kind=WP), intent(inout)      :: dttf_h(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
-    real(kind=WP), intent(inout)      :: dttf_v(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
+    real(kind=WP_full), intent(inout)  :: dttf_h(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
+    real(kind=WP_full), intent(inout)  :: dttf_v(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
     real(kind=WP), intent(inout)      :: flux_h(mesh%nl-1, partit%myDim_edge2D)
     real(kind=WP), intent(inout)      :: flux_v(mesh%nl,   partit%myDim_nod2D)
-    logical,       optional           :: use_lo
-    real(kind=WP), optional           :: lo (mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
-    real(kind=WP), optional           :: ttf(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
+    real(kind=WP_full), intent(in), optional :: lo_tend(mesh%nl-1, partit%myDim_nod2D+partit%eDim_nod2D)
     integer                           :: n, nz, k, elem, enodes(3), num, el(2), nu12, nl12, nu1, nu2, nl1, nl2, edge
-#include "associate_part_def.h"
-#include "associate_mesh_def.h"
-#include "associate_part_ass.h"
-#include "associate_mesh_ass.h"
     !___________________________________________________________________________
     ! c. Update the solution
     ! Vertical
 #ifndef ENABLE_OPENACC
 !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(n, nz, k, elem, enodes, num, el, nu12, nl12, nu1, nu2, nl1, nl2, edge)
 #endif
-    if (present(use_lo)) then
-       if (use_lo) then
+    if (present(lo_tend)) then
 #ifndef ENABLE_OPENACC
 !$OMP DO
 #else
         !$ACC PARALLEL LOOP GANG DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #endif
-          do n=1, myDim_nod2d
-             nu1 = ulevels_nod2D(n)
-             nl1 = nlevels_nod2D(n)
+          do n=1, partit%myDim_nod2d
+             nu1 = mesh%ulevels_nod2D(n)
+             nl1 = mesh%nlevels_nod2D(n)
              !!PS do nz=1,nlevels_nod2D(n)-1
              !$ACC LOOP VECTOR
              do nz=nu1, nl1-1
-                dttf_v(nz,n)=dttf_v(nz,n)-ttf(nz,n)*hnode(nz,n)+LO(nz,n)*hnode_new(nz,n)
+                dttf_v(nz,n)=dttf_v(nz,n)+lo_tend(nz,n)
              end do
              !$ACC END LOOP
           end do
@@ -470,19 +497,18 @@ subroutine oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, flux_h, flux_v, partit, 
 #else
          !$ACC END PARALLEL LOOP
 #endif
-       end if
     end if
 #ifndef ENABLE_OPENACC
 !$OMP DO
 #else
     !$ACC PARALLEL LOOP GANG DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #endif
-    do n=1, myDim_nod2d
-        nu1 = ulevels_nod2D(n)
-        nl1 = nlevels_nod2D(n)
+    do n=1, partit%myDim_nod2d
+        nu1 = mesh%ulevels_nod2D(n)
+        nl1 = mesh%nlevels_nod2D(n)
         !$ACC LOOP VECTOR
         do nz=nu1,nl1-1
-            dttf_v(nz,n)=dttf_v(nz,n) + (flux_v(nz,n)-flux_v(nz+1,n))*dt/areasvol(nz,n)
+            dttf_v(nz,n)=dttf_v(nz,n) + (real(flux_v(nz,n), WP_full)-flux_v(nz+1,n))*dt/mesh%areasvol(nz,n)
         end do
         !$ACC END LOOP
     end do
@@ -491,80 +517,83 @@ subroutine oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, flux_h, flux_v, partit, 
 #else
     !$ACC END PARALLEL LOOP
 #endif
-    ! Horizontal
+    ! Horizontal: each node gathers the fluxes of its incident edges (mesh%nod_in_edge2D,
+    ! sign +1 for the edge's first node, -1 for its second). No two threads write the same
+    ! node, and the summation order per node is the ascending edge order at any thread count.
+    ! (also the OpenACC version without atomics: reproducible gather, no host round trip)
+#if !defined(ENABLE_OPENACC) || defined(DISABLE_OPENACC_ATOMICS)
 #ifndef ENABLE_OPENACC
 !$OMP DO
+#else
+    !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT) PRIVATE(k, edge, el, nl1, nu1, nl2, nu2, nu12, nl12, nz) VECTOR_LENGTH(acc_vl)
+#endif
+    do n=1, partit%myDim_nod2D+partit%eDim_nod2D
+        do k=1, mesh%nod_in_edge2D_num(n)
+            edge=mesh%nod_in_edge2D(k,n)
+            el=mesh%edge_tri(:,edge)
+            nl1=mesh%nlevels(el(1))-1
+            nu1=mesh%ulevels(el(1))
+            nl2=0
+            nu2=0
+            if(el(2)>0) then
+                nl2=mesh%nlevels(el(2))-1
+                nu2=mesh%ulevels(el(2))
+            end if
+            nl12 = max(nl1,nl2)
+            nu12 = nu1
+            if (nu2>0) nu12 = min(nu1,nu2)
+            do nz=nu12, nl12
+                dttf_h(nz,n)=dttf_h(nz,n)+mesh%nod_in_edge2D_sgn(k,n)*real(flux_h(nz,edge), WP_full)*dt/mesh%areasvol(nz,n)
+            end do
+        end do
+    end do
+#ifndef ENABLE_OPENACC
+!$OMP END DO
+!$OMP END PARALLEL
+#else
+    !$ACC END PARALLEL LOOP
+#endif
 #else
 #if !defined(DISABLE_OPENACC_ATOMICS)
     !$ACC PARALLEL LOOP GANG PRIVATE(enodes, el) DEFAULT(PRESENT) VECTOR_LENGTH(acc_vl)
 #else
     !$ACC UPDATE SELF(dttf_h, flux_h)
 #endif
-#endif
-    do edge=1, myDim_edge2D
-        enodes(1:2)=edges(:,edge)
-        el=edge_tri(:,edge)
-        nl1=nlevels(el(1))-1
-        nu1=ulevels(el(1))
+    do edge=1, partit%myDim_edge2D
+        enodes(1:2)=mesh%edges(:,edge)
+        el=mesh%edge_tri(:,edge)
+        nl1=mesh%nlevels(el(1))-1
+        nu1=mesh%ulevels(el(1))
 
         nl2=0
         nu2=0
         if(el(2)>0) then
-            nl2=nlevels(el(2))-1
-            nu2=ulevels(el(2))
+            nl2=mesh%nlevels(el(2))-1
+            nu2=mesh%ulevels(el(2))
         end if
 
         nl12 = max(nl1,nl2)
         nu12 = nu1
         if (nu2>0) nu12 = min(nu1,nu2)
 
-#ifndef ENABLE_OPENACC
-#if defined(_OPENMP)  && !defined(__openmp_reproducible)
-        call omp_set_lock(partit%plock(enodes(1)))
-#else
-!$OMP ORDERED
-#endif
-#else
 #if !defined(DISABLE_OPENACC_ATOMICS)
         !$ACC LOOP VECTOR
 #endif
-#endif
         do nz=nu12, nl12
 #if !defined(DISABLE_OPENACC_ATOMICS)
             !$ACC ATOMIC UPDATE
 #endif
-            dttf_h(nz,enodes(1))=dttf_h(nz,enodes(1))+flux_h(nz,edge)*dt/areasvol(nz,enodes(1))
-#ifndef ENABLE_OPENACC
-#if defined(_OPENMP)  && !defined(__openmp_reproducible)
-        end do
-        call omp_unset_lock(partit%plock(enodes(1)))
-        call omp_set_lock  (partit%plock(enodes(2)))
-        do nz=nu12, nl12
-#endif
-#else
+            dttf_h(nz,enodes(1))=dttf_h(nz,enodes(1))+real(flux_h(nz,edge), WP_full)*dt/mesh%areasvol(nz,enodes(1))
 #if !defined(DISABLE_OPENACC_ATOMICS)
             !$ACC ATOMIC UPDATE
 #endif
-#endif
-            dttf_h(nz,enodes(2))=dttf_h(nz,enodes(2))-flux_h(nz,edge)*dt/areasvol(nz,enodes(2))
+            dttf_h(nz,enodes(2))=dttf_h(nz,enodes(2))-real(flux_h(nz,edge), WP_full)*dt/mesh%areasvol(nz,enodes(2))
         end do
-#ifndef ENABLE_OPENACC
-#if defined(_OPENMP)  && !defined(__openmp_reproducible)
-        call omp_unset_lock(partit%plock(enodes(2)))
-#else
-!$OMP END ORDERED
-#endif
-#else
 #if !defined(DISABLE_OPENACC_ATOMICS)
         !$ACC END LOOP
 #endif
-#endif
     end do
 
-#ifndef ENABLE_OPENACC
-!$OMP END DO
-!$OMP END PARALLEL
-#else
 #if !defined(DISABLE_OPENACC_ATOMICS)
     !$ACC END PARALLEL LOOP
 #else
@@ -573,3 +602,5 @@ subroutine oce_tra_adv_flux2dtracer(dt, dttf_h, dttf_v, flux_h, flux_v, partit, 
 #endif
 
 end subroutine oce_tra_adv_flux2dtracer
+
+end module oce_adv_tra_driver_module

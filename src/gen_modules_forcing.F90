@@ -80,10 +80,10 @@ use o_param
   integer, allocatable, dimension(:)               :: age_tracer_loc_index
   !---age-code-end
 
-#if defined (__oasis) || defined (__ifsinterface) /* todo: use a single shared definition */
+#if defined (__oasis) || defined (__ifsinterface) || defined (__yac) /* todo:use a single shared definition  */
   real(kind=WP), target, allocatable, dimension(:) :: sublimation, evap_no_ifrac
 #endif
-#if defined (__oasis)
+#if defined (__oasis) || defined (__yac)
   real(kind=WP), target, allocatable, dimension(:) :: tmp_sublimation, tmp_evap_no_ifrac !temporary flux fields
   real(kind=WP), target, allocatable, dimension(:) :: tmp_shortwave 			!(for flux correction) 
   real(kind=WP), allocatable, dimension(:)         :: atm_net_fluxes_north, atm_net_fluxes_south
@@ -104,7 +104,14 @@ use o_param
 
 !   real(kind=WP), allocatable, dimension(:)         :: thdgr, thdgrsn
   real(kind=WP), allocatable, dimension(:)         :: flice
-  real(kind=WP), allocatable, dimension(:)         :: olat_heat, osen_heat, olwout
+  real(kind=WP), allocatable, dimension(:)         :: hf_Qlat, hf_Qsen, hf_Qradtot, hf_Qswr, hf_Qlwr, hf_Qlwrout
+  ! sea-ice mass budget diagnostics [kg m-2 s-1], output only (see ice_thermo_cpl.F90, ice_timestep)
+  real(kind=WP), allocatable, target, dimension(:) :: sidm_dyn, sidm_cut, sidm_gwat, sidm_gbot, sidm_mtop
+  real(kind=WP), allocatable, target, dimension(:) :: sidm_mbot, sidm_subl, sidm_si, sidm_th, sidm_mpre
+  ! snow mass budget diagnostics (output only), kg m-2 s-1, grid-cell mean
+  ! sea-ice concentration tendency diagnostics (output only), 1/s (area fraction per second)
+  real(kind=WP), allocatable, target, dimension(:) :: sidc_dyn, sidc_cut, sidc_th, sidc_apre
+  real(kind=WP), allocatable, target, dimension(:) :: sisn_dyn, sisn_cut, sisn_snf, sisn_sbl, sisn_mlt, sisn_si, sisn_th, sisn_spre
   real(kind=WP), allocatable, dimension(:)         :: real_salt_flux !PS
 
   ! drag coefficient Cd_atm_oce and transfer coefficients for evaporation
