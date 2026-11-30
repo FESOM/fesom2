@@ -341,6 +341,20 @@ if(${FESOM_COUPLED})
       include(${CMAKE_CURRENT_LIST_DIR}/../cmake/FindOASIS.cmake)
    endif()
    target_compile_definitions(${PROJECT_NAME} PRIVATE __oasis)
+
+   # OASIS_Waitgroup (used in cpl_driver.F90) exists only in OASIS3-MCT >= 5
+   include(CheckFortranSourceCompiles)
+   set(CMAKE_REQUIRED_INCLUDES ${OASIS_Fortran_INCLUDE_DIRECTORIES})
+   check_fortran_source_compiles("
+      program t
+      use mod_oasis
+      implicit none
+      integer :: i = OASIS_Waitgroup
+      end program t" FESOM_OASIS_HAS_WAITGROUP SRC_EXT F90)
+   unset(CMAKE_REQUIRED_INCLUDES)
+   if(FESOM_OASIS_HAS_WAITGROUP)
+      target_compile_definitions(${PROJECT_NAME} PRIVATE __oasis_waitgroup)
+   endif()
 endif()
 if(${ASYNC_ICEBERGS})
    target_compile_definitions(${PROJECT_NAME} PRIVATE __async_icebergs)
