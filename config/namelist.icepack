@@ -42,6 +42,18 @@
     ndtd      = 1           ! dynamic time steps per thermodynamic time step
 /
 
+&setup_nml
+    hi_init_slab   = 2.0        !initial ice thickness for slab-initialized grid cell in m
+    hsno_init_slab = 0.0        !initial snow depth for slab-initialized grid cell in m
+    hbar_init_itd  = 3.0        !initial modal ice thickness for itd-initialized grid cell in m
+    hsno_init_itd  = 0.25       !initial snow depth for itd-initialized grid cell in m
+    sst_init       = -1.8       !initial ocean mixed layer temperature in C
+    cpl_bgc        = .false.    !couple bgc thru driver
+    conserv_check  = .false.    !check conservation
+    itd_area_min   = 1.e-11     !area below which ice is zapped
+    itd_mass_min   = 1.e-10     !mass below which ice is zapped
+/
+
 ! ============================================================================
 ! ICE THICKNESS CATEGORIES
 ! ============================================================================
@@ -98,6 +110,27 @@
     hfrazilmin        = 0.05d0      ! min thickness of new frazil ice in m
     tscale_pnd_drain  = 10.0d0      ! mushy pond macroscopic drainage timescale in days
 /
+
+! ============================================================================
+! SNOW
+! ============================================================================
+
+&snow_nml
+    snwredist       = 'none'        !snow redistribution scheme
+    snwgrain        = .false.       !snow grain metamorphosis
+    use_smliq_pnd   = .false.       !use liquid in snow for ponds
+    rsnw_fall       =  100.0        !radius of new snow (um)
+    rsnw_tmax       = 1500.0        !maximum snow radius (um)
+    rhosnew         =  100.0        !new snow density
+    rhosmin         =  100.0        !minimum snow density
+    rhosmax         =  450.0        !maximum snow density
+    windmin         =   10.0        !minimum wind speed to compact snow
+    drhosdwind      =   27.3        !wind compaction factor for snow
+    snwlvlfac       =    0.3        !fraction increase in bulk snow redistribution
+    snw_aging_table = 'test'        !internally generated dry metamorophsis lookup table for testing
+    snw_growth_wet  = 4.22e5        !overall magnitude of the wet metamorphism rate (not in namelist docs??)
+    drsnw_min       =  0.0          !unitless scaling of minimum snow grain growth rate
+    snwliq_max      =  0.033        !snow layer’s holding capacity, or irreducible saturation level
 
 ! ============================================================================
 ! SHORTWAVE RADIATION AND ALBEDO
@@ -233,9 +266,14 @@
 !   precision  = 4 (single precision) or 8 (double precision)
 ! Remove the leading '!' to enable a variable.
 ! ============================================================================
+
+&nml_listsize
+    io_listsize	    = 100
+/
+
 &nml_list_icepack
     io_list_icepack =  'aice      ',1, 'm', 4, ! Sea ice concentration
-                    'vice      ',1, 'm', 4, ! Volume per unit area of ice
+                    !'vice      ',1, 'm', 4, ! Volume per unit area of ice
                     'vsno      ',1, 'm', 4, ! Volume per unit area of snow
                     'Tsfc      ',1, 'm', 4, ! Sea ice surface temperature
                     'Tf        ',1, 'm', 4, ! Ice or snow surface freezing temperature
