@@ -754,7 +754,14 @@ subroutine ini_mean_io(ice, dynamics, tracers, partit, mesh)
           "dpO2s", "O2min", "intDIC", "intDOC", "intPOC", "limNn", "limFen", "limNd", "limFed", &
           "O2sat", "OmegaA", "CO3satA", &
           ! CMOR column integrals of u*T, v*T (ldiag_cmor; CMIP7 hfx/hfy depth-integrated)
-          "utemp_int", "vtemp_int" /)
+          "utemp_int", "vtemp_int", &
+          ! Sea-ice and snow mass budget, concentration tendencies, and MLD4. Grid-cell
+          ! means, so not in io_xios_is_ice_field: ice-free cells write 0, not missing.
+          "sidm_dyn", "sidm_cut", "sidm_gwat", "sidm_gbot", "sidm_mtop", "sidm_mbot", &
+          "sidm_subl", "sidm_si", "sidm_th", &
+          "sisn_dyn", "sisn_cut", "sisn_snf", "sisn_sbl", "sisn_mlt", "sisn_si", "sisn_th", &
+          "sidc_dyn", "sidc_cut", "sidc_th", &
+          "MLD4" /)
         integer :: k
         if (partit%mype==0) WRITE(*,*) 'XIOS mode: skipping namelist.io; registering all ', &
                                  size(xios_ids), ' known streams. XML decides output.'
