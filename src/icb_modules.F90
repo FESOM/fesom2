@@ -129,6 +129,9 @@ save
   real(kind=WP), dimension(:,:,:), allocatable:: halo_elem_xy
   logical,       dimension(:),     allocatable:: halo_elem_reject
   real,dimension(:), allocatable:: vl_block
+  ! freshwater of bergs whose element has open-ocean nodes only on other ranks,
+  ! per berg: 3 global node ids, then fwbv, fwb, fwl, fwe, iron [per m2]
+  real,dimension(:), allocatable:: fw_handover_block
 
   !array for output in netcdf
   real,dimension(:,:), allocatable:: buoy_props
