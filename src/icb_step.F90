@@ -423,6 +423,7 @@ use iceberg_params, only: scaling, elem_block, elem_area_glob !, smallestvol_icb
  real               :: fact                 ! factor to scale down the velocity of grounded icebergs 
  											!=
  real, dimension(2)             :: coords_tmp
+ real                           :: dist_moved
 ! integer, pointer  :: mype
 type(t_ice),  intent(inout), target :: ice
 type(t_mesh), intent(in) , target :: mesh
@@ -496,6 +497,16 @@ type(t_dyn)   , intent(inout), target :: dynamics
   end if
   call com_integer(partit, i_have_element, iceberg_elem, ib=ib)
  
+  if(iceberg_elem .EQ. 0) then
+     ! start position in no acceptable element (ice-shelf cavity, coast or
+     ! outside the mesh, e.g. a seed behind FESOM's ice-shelf front): move the
+     ! berg to the nearest acceptable element instead of aborting the run
+     call icb_nearest_valid_elem(mesh, partit, lon_rad, lat_rad, iceberg_elem, i_have_element, dist_moved)
+     if (partit%mype==0) write(*,*) 'WARNING: iceberg ', ib, ' at rot. coords ', lon_deg, lat_deg, &
+          ' is in no acceptable element; moved ', dist_moved, ' km to elem ', iceberg_elem
+     lon_deg = lon_rad/rad
+     lat_deg = lat_rad/rad
+  end if
   if(iceberg_elem .EQ. 0) then
         write(*,*) 'IB ',ib,' rot. coords:', lon_deg, lat_deg !,lon_rad, lat_rad
         write(*,*) 'FATAL: iceberg ', ib, ' outside model domain on rank ', partit%mype

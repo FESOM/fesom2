@@ -19,6 +19,7 @@ module iceberg_element
  public ::   find_new_iceberg_elem
  public ::   global2local
  public ::   com_integer
+ public ::   icb_nearest_valid_elem
  public ::   matrix_inverse_2x2
 
  ! values of left_mype set by find_new_iceberg_elem
@@ -683,6 +684,99 @@ type(t_partit), intent(inout), target :: partit
  end do
 
  end subroutine com_integer
+
+
+ !***************************************************************************************************************************
+ ! A berg whose start position lies in no acceptable element (ice-shelf cavity,
+ ! coast, outside the mesh) is moved to the centroid of the nearest acceptable
+ ! element instead of aborting the run.  Collective over MPI_COMM_FESOM_IB like
+ ! com_integer: every rank searches its own elements, MINLOC picks the nearest,
+ ! that rank sends element and centroid.  lon_rad/lat_rad: rotated [rad].
+ !***************************************************************************************************************************
+subroutine icb_nearest_valid_elem(mesh, partit, lon_rad, lat_rad, elem_glob, i_have_element, dist_km)
+ use o_param,  only: r_earth
+ use g_config, only: use_cavity
+ implicit none
+ type(t_mesh),   intent(in)   , target :: mesh
+ type(t_partit), intent(inout), target :: partit
+ real,    intent(inout) :: lon_rad, lat_rad
+ integer, intent(out)   :: elem_glob
+ logical, intent(out)   :: i_have_element
+ real,    intent(out)   :: dist_km
+ integer      :: n, k, nd(3), best, root, req, ierr
+ integer      :: status(MPI_STATUS_SIZE)
+ logical      :: completed
+ real(kind=8) :: p(3), c(3), q(3), d, dmin, inbuf(2), outbuf(2), bc(3), t_start
+ real(kind=8), parameter :: timeout = 300.0
+
+ p = (/ cos(lat_rad)*cos(lon_rad), cos(lat_rad)*sin(lon_rad), sin(lat_rad) /)
+ dmin = huge(1.0_8)
+ best = 0
+ q    = 0.0
+ do n=1, partit%myDim_elem2D
+    nd = mesh%elem2D_nodes(1:3,n)
+    if (use_cavity) then
+       if (all( (mesh%ulevels_nod2D(nd) > 1) .OR. (mesh%bc_index_nod2D(nd)==0.0) )) cycle
+    end if
+    c = 0.0
+    do k=1,3
+       c = c + (/ cos(mesh%coord_nod2D(2,nd(k)))*cos(mesh%coord_nod2D(1,nd(k))), &
+                  cos(mesh%coord_nod2D(2,nd(k)))*sin(mesh%coord_nod2D(1,nd(k))), &
+                  sin(mesh%coord_nod2D(2,nd(k))) /)
+    end do
+    c = c / sqrt(sum(c**2))
+    d = sum((c-p)**2)
+    if (d < dmin) then
+       dmin = d
+       best = n
+       q    = c
+    end if
+ end do
+
+ inbuf = (/ dmin, real(partit%mype,8) /)
+!$omp critical
+ call MPI_IAllreduce(inbuf, outbuf, 1, MPI_2DOUBLE_PRECISION, MPI_MINLOC, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+!$omp end critical
+ completed = .false.
+ t_start = MPI_Wtime()
+ do while (.not. completed)
+!$omp critical
+    call MPI_TEST(req, completed, status, partit%MPIERR_IB)
+!$omp end critical
+    if (.not. completed .and. (MPI_Wtime() - t_start) > timeout) then
+       write(*,*) 'FATAL: icb_nearest_valid_elem MINLOC deadlock on rank ', partit%mype
+       call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+    end if
+ end do
+
+ root = nint(outbuf(2))
+ bc = 0.0
+ if (partit%mype == root .and. best > 0) &
+    bc = (/ real(partit%myList_elem2D(best),8), atan2(q(2),q(1)), asin(max(-1.0_8,min(1.0_8,q(3)))) /)
+!$omp critical
+ call MPI_Ibcast(bc, 3, MPI_DOUBLE_PRECISION, root, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+!$omp end critical
+ completed = .false.
+ t_start = MPI_Wtime()
+ do while (.not. completed)
+!$omp critical
+    call MPI_TEST(req, completed, status, partit%MPIERR_IB)
+!$omp end critical
+    if (.not. completed .and. (MPI_Wtime() - t_start) > timeout) then
+       write(*,*) 'FATAL: icb_nearest_valid_elem Bcast deadlock on rank ', partit%mype
+       call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+    end if
+ end do
+
+ elem_glob      = nint(bc(1))
+ i_have_element = (partit%mype == root) .and. (elem_glob > 0)
+ dist_km        = 0.0
+ if (elem_glob > 0) then
+    lon_rad = bc(2)
+    lat_rad = bc(3)
+    dist_km = 2.0*r_earth*asin(min(sqrt(outbuf(1))/2.0, 1.0)) / 1000.0
+ end if
+end subroutine icb_nearest_valid_elem
 
 
 
