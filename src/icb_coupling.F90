@@ -9,8 +9,46 @@ module iceberg_ocean_coupling
  public :: prepare_icb2fesom
  public :: icb2fesom
  public :: cap_ibhf_n
+ public :: icb_deposit_handover
 
  contains
+
+
+! Freshwater handed over by prepare_icb2fesom (summed over all ranks in
+! iceberg_calculation): each rank adds it to the listed global nodes it owns.
+subroutine icb_deposit_handover(mesh, partit, buf)
+    use iceberg_params
+    use g_config, only: use_icb_iron
+    implicit none
+    type(t_mesh),   intent(in)   , target :: mesh
+    type(t_partit), intent(inout), target :: partit
+    real, dimension(:), intent(in) :: buf
+    integer, dimension(:), allocatable, save :: glob2loc_nod
+    integer :: ib, i, k, n, gnod
+
+    if (.not. allocated(glob2loc_nod)) then
+        allocate(glob2loc_nod(mesh%nod2D))
+        glob2loc_nod = 0
+        do n=1, partit%myDim_nod2D
+            glob2loc_nod(partit%myList_nod2D(n)) = n
+        end do
+    end if
+
+    do ib=1, size(buf)/8
+        k = 8*(ib-1)
+        do i=1,3
+            gnod = nint(buf(k+i))
+            if (gnod <= 0) cycle
+            n = glob2loc_nod(gnod)
+            if (n <= 0) cycle
+            ibfwbv(n) = ibfwbv(n) + buf(k+4)
+            ibfwb(n)  = ibfwb(n)  + buf(k+5)
+            ibfwl(n)  = ibfwl(n)  + buf(k+6)
+            ibfwe(n)  = ibfwe(n)  + buf(k+7)
+            if (use_icb_iron) ibiron(n) = ibiron(n) + buf(k+8)
+        end do
+    end do
+end subroutine icb_deposit_handover
 
 
 subroutine reset_ib_fluxes()
@@ -51,7 +89,7 @@ subroutine prepare_icb2fesom(mesh, partit, ib,i_have_element,localelement,depth_
     integer                 :: iceberg_node  
     integer, dimension(3)   :: ib_nods_in_ib_elem
     integer                 :: num_ib_nods_in_ib_elem
-    real                    :: dz
+    real                    :: dz, asum_open
     real, dimension(:), allocatable      :: tot_area_nods_in_ib_elem
     integer                 :: i, j, k, ib
     integer, dimension(3)   :: idx_d
@@ -129,6 +167,31 @@ type(t_partit), intent(inout), target :: partit
                 end if
             end if
         end do
+
+        ! No open-ocean node of this element is owned by this rank, but the
+        ! element has open-ocean nodes on other ranks (cavity front cut by a
+        ! partition boundary): hand the freshwater over to them through
+        ! fw_handover_block, summed in iceberg_calculation and deposited by
+        ! icb_deposit_handover with the same per-area density as above.
+        if (tot_area_nods_in_ib_elem(1) <= 0.0) then
+            k = 8*(ib-1)
+            asum_open = 0.0
+            do i=1,3
+                iceberg_node=mesh%elem2d_nodes(i,localelement)
+                if (iceberg_node <= partit%mydim_nod2d) cycle
+                if (mesh%ulevels_nod2d(iceberg_node) /= 1) cycle
+                if (mesh%areasvol(1,iceberg_node) <= 0.0) cycle
+                asum_open = asum_open + mesh%areasvol(1,iceberg_node)
+                fw_handover_block(k+i) = real(partit%myList_nod2D(iceberg_node))
+            end do
+            if (asum_open > 0.0) then
+                fw_handover_block(k+4) = -fwbv_flux_ib(ib) / asum_open
+                fw_handover_block(k+5) = -fwb_flux_ib(ib)  / asum_open
+                fw_handover_block(k+6) = -fwl_flux_ib(ib)  / asum_open
+                fw_handover_block(k+7) = -fwe_flux_ib(ib)  / asum_open
+                if (use_icb_iron) fw_handover_block(k+8) = -iron_flux_ib(ib) / asum_open
+            end if
+        end if
 
         ! heat: lateral per layer, basal half in the keel layer and half above,
         ! wave erosion at the surface of open-ocean nodes

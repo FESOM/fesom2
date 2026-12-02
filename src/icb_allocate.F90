@@ -140,6 +140,8 @@ type(t_mesh), intent(in), target :: mesh
   call init_halo_elems(partit, mesh)
 
   allocate(vl_block(4*ib_num))
+  allocate(fw_handover_block(8*ib_num))
+  fw_handover_block = 0.0
   allocate(buoy_props(ib_num,14))
   buoy_props = 0.0
   allocate(melted(ib_num))

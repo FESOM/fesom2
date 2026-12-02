@@ -107,6 +107,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
  pe_block = 0
  !for communication of averaged volume losses
  vl_block = 0.0
+ fw_handover_block = 0.0
 
  !the original routine iceberg_step has been splitted 
  !in the part before (step1) and after (step2) communication
@@ -239,6 +240,25 @@ completed = .false.
       call MPI_Abort(MPI_COMM_WORLD, 1, block_reduce_ierr)
      end if
  end do
+
+ ! freshwater that step1 could not deposit on the computing rank (see prepare_icb2fesom)
+!$omp critical
+ call MPI_IAllREDUCE(MPI_IN_PLACE, fw_handover_block, 8*ib_num, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+!$omp end critical
+
+ completed = .false.
+ t_start_block = MPI_Wtime()
+ do while (.not. completed)
+!$omp critical
+  CALL MPI_TEST(req, completed, status, partit%MPIERR_IB)
+!$omp end critical
+     if (.not. completed .and. (MPI_Wtime() - t_start_block) > block_reduce_timeout) then
+      write(*,*) 'FATAL: fw_handover_block Allreduce deadlock on rank ', partit%mype, &
+           ' after ', block_reduce_timeout, ' s (iceberg_calculation, istep=', istep, ')'
+      call MPI_Abort(MPI_COMM_WORLD, 1, block_reduce_ierr)
+     end if
+ end do
+ call icb_deposit_handover(mesh, partit, fw_handover_block)
 
  buoy_props=0.
 
