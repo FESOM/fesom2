@@ -56,7 +56,7 @@ save
   logical       :: l_iniuser = .false.          ! (prescribe init. velo or let model decide?)
   ! =========================================== !
   real          :: smallestvol_icb = 10.0       ! (smallest iceberg volume in m^3?)	
-  real          :: maxspeed_icb = 3.0           ! (cap iceberg speed at ?? m/s?) !security value !not used
+  real          :: maxspeed_icb = 3.0           ! [m/s] safety cap on iceberg speed (iceberg_dyn)
   ! ========= For sensitivity studies ========= !
   real,dimension(:), allocatable:: coriolis_scale   ! (scale the body forces, Coriolis and
   real,dimension(:), allocatable:: surfslop_scale   !  surface slope, by those factors:
@@ -77,7 +77,7 @@ save
   character(100):: width_icb_file='icb_length.dat' !iceberg width [m]
   character(100):: height_icb_file='icb_height.dat' !iceberg height [m]
   character(100):: scaling_file='icb_scaling.dat' !scaling factor
-  character(100):: iron_icb_file='icb_iron.dat' !Fe concentration of each iceberg [mol m-3]
+  character(100):: iron_icb_file='icb_iron.dat' !Fe concentration of each iceberg's meltwater [mol m-3]
   character(100):: IcebergRestartPath_iron='iceberg.restart.iron'
   character(100):: IcebergRestartPath_iron_ISM='iceberg.restart.iron.ISM'
   character(100):: calving_day_file='icb_calving_day.dat' !calving day for each iceberg
@@ -98,7 +98,7 @@ save
   real,dimension(:), allocatable:: bvl_mean, lvlv_mean, lvle_mean, lvlb_mean !averaged volume losses
   !real,dimension(:), allocatable:: fw_flux_ib, hfb_flux_ib
   real,dimension(:), allocatable:: fwe_flux_ib, fwl_flux_ib, fwb_flux_ib, fwbv_flux_ib
-  real,dimension(:), allocatable:: iron_conc_ib  !Fe concentration of the ice [mol m-3], constant per iceberg
+  real,dimension(:), allocatable:: iron_conc_ib  !Fe concentration of the meltwater [mol m-3], constant per iceberg
   real,dimension(:), allocatable:: iron_flux_ib  !Fe release rate of one iceberg [mol s-1]
   real,dimension(:), allocatable:: hfe_flux_ib, hfb_flux_ib, lhfb_flux_ib
   real,dimension(:,:), allocatable:: hfl_flux_ib, hfbv_flux_ib
@@ -129,6 +129,9 @@ save
   real(kind=WP), dimension(:,:,:), allocatable:: halo_elem_xy
   logical,       dimension(:),     allocatable:: halo_elem_reject
   real,dimension(:), allocatable:: vl_block
+  ! freshwater of bergs whose element has open-ocean nodes only on other ranks,
+  ! per berg: 3 global node ids, then fwbv, fwb, fwl, fwe, iron [per m2]
+  real,dimension(:), allocatable:: fw_handover_block
 
   !array for output in netcdf
   real,dimension(:,:), allocatable:: buoy_props
@@ -148,7 +151,7 @@ type(t_partit), intent(in), target :: partit
 if (use_cavity) then
 ! kh 09.08.21 change index_nod2d -> bc_index_nod2d?
  if (.not. use_cavityonelem) then
-   reject_elem = all( (mesh%cavity_depth(mesh%elem2D_nodes(:,elem))/=0.0) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
+   reject_elem = all( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
  !else
  end if
 else
@@ -167,7 +170,7 @@ type(t_partit), intent(inout), target :: partit
 if (use_cavity) then
 ! kh 09.08.21 change index_nod2d -> bc_index_nod2d?
  if (.not. use_cavityonelem) then
-   coastal_nodes = count( (mesh%cavity_depth(mesh%elem2D_nodes(:,elem))/=0.0) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
+   coastal_nodes = count( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
  !else
  end if
 else 

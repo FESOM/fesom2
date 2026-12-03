@@ -341,6 +341,20 @@ if(${FESOM_COUPLED})
       include(${CMAKE_CURRENT_LIST_DIR}/../cmake/FindOASIS.cmake)
    endif()
    target_compile_definitions(${PROJECT_NAME} PRIVATE __oasis)
+
+   # OASIS_Waitgroup (used in cpl_driver.F90) exists only in OASIS3-MCT >= 5
+   include(CheckFortranSourceCompiles)
+   set(CMAKE_REQUIRED_INCLUDES ${OASIS_Fortran_INCLUDE_DIRECTORIES})
+   check_fortran_source_compiles("
+      program t
+      use mod_oasis
+      implicit none
+      integer :: i = OASIS_Waitgroup
+      end program t" FESOM_OASIS_HAS_WAITGROUP SRC_EXT F90)
+   unset(CMAKE_REQUIRED_INCLUDES)
+   if(FESOM_OASIS_HAS_WAITGROUP)
+      target_compile_definitions(${PROJECT_NAME} PRIVATE __oasis_waitgroup)
+   endif()
 endif()
 if(${ASYNC_ICEBERGS})
    target_compile_definitions(${PROJECT_NAME} PRIVATE __async_icebergs)
@@ -403,10 +417,11 @@ endif()
 if(${CMAKE_Fortran_COMPILER_ID} STREQUAL  Intel OR ${CMAKE_Fortran_COMPILER_ID} STREQUAL  IntelLLVM )
    
    # Base compiler flags (default real kind follows USE_SINGLE_PRECISION)
+   # -traceback: report source file/line on runtime errors
    if(USE_SINGLE_PRECISION)
-      target_compile_options(${PROJECT_NAME} PRIVATE -O3 -r4 -i4 -fp-model precise -no-prec-div -fimf-use-svml -init=zero -no-wrap-margin -fpe0 -fpp -fPIC)
+      target_compile_options(${PROJECT_NAME} PRIVATE -O3 -r4 -i4 -fp-model precise -no-prec-div -fimf-use-svml -init=zero -no-wrap-margin -fpe0 -fpp -fPIC -traceback)
    else()
-      target_compile_options(${PROJECT_NAME} PRIVATE -O3 -r8 -i4 -fp-model precise -no-prec-div -fimf-use-svml -init=zero -no-wrap-margin -fpe0 -fpp -fPIC)
+      target_compile_options(${PROJECT_NAME} PRIVATE -O3 -r8 -i4 -fp-model precise -no-prec-div -fimf-use-svml -init=zero -no-wrap-margin -fpe0 -fpp -fPIC -traceback)
    endif()
    
    # compiler flags not supported by IntelLLVM

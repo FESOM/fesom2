@@ -9,8 +9,46 @@ module iceberg_ocean_coupling
  public :: prepare_icb2fesom
  public :: icb2fesom
  public :: cap_ibhf_n
+ public :: icb_deposit_handover
 
  contains
+
+
+! Freshwater handed over by prepare_icb2fesom (summed over all ranks in
+! iceberg_calculation): each rank adds it to the listed global nodes it owns.
+subroutine icb_deposit_handover(mesh, partit, buf)
+    use iceberg_params
+    use g_config, only: use_icb_iron
+    implicit none
+    type(t_mesh),   intent(in)   , target :: mesh
+    type(t_partit), intent(inout), target :: partit
+    real, dimension(:), intent(in) :: buf
+    integer, dimension(:), allocatable, save :: glob2loc_nod
+    integer :: ib, i, k, n, gnod
+
+    if (.not. allocated(glob2loc_nod)) then
+        allocate(glob2loc_nod(mesh%nod2D))
+        glob2loc_nod = 0
+        do n=1, partit%myDim_nod2D
+            glob2loc_nod(partit%myList_nod2D(n)) = n
+        end do
+    end if
+
+    do ib=1, size(buf)/8
+        k = 8*(ib-1)
+        do i=1,3
+            gnod = nint(buf(k+i))
+            if (gnod <= 0) cycle
+            n = glob2loc_nod(gnod)
+            if (n <= 0) cycle
+            ibfwbv(n) = ibfwbv(n) + buf(k+4)
+            ibfwb(n)  = ibfwb(n)  + buf(k+5)
+            ibfwl(n)  = ibfwl(n)  + buf(k+6)
+            ibfwe(n)  = ibfwe(n)  + buf(k+7)
+            if (use_icb_iron) ibiron(n) = ibiron(n) + buf(k+8)
+        end do
+    end do
+end subroutine icb_deposit_handover
 
 
 subroutine reset_ib_fluxes()
@@ -51,7 +89,7 @@ subroutine prepare_icb2fesom(mesh, partit, ib,i_have_element,localelement,depth_
     integer                 :: iceberg_node  
     integer, dimension(3)   :: ib_nods_in_ib_elem
     integer                 :: num_ib_nods_in_ib_elem
-    real                    :: dz
+    real                    :: dz, asum_open
     real, dimension(:), allocatable      :: tot_area_nods_in_ib_elem
     integer                 :: i, j, k, ib
     integer, dimension(3)   :: idx_d
@@ -99,7 +137,9 @@ type(t_partit), intent(inout), target :: partit
             if (iceberg_node<=partit%mydim_nod2d) then
                 ib_nods_in_ib_elem(i)           = iceberg_node
                 num_ib_nods_in_ib_elem          = num_ib_nods_in_ib_elem + 1
-                tot_area_nods_in_ib_elem        = tot_area_nods_in_ib_elem + mesh%area(:,iceberg_node)
+                ! areasvol, not area: the ocean takes water_flux*areasvol(ulevel) (oce_ale),
+                ! and next to a cavity area(1,n) is smaller than areasvol(1,n)
+                tot_area_nods_in_ib_elem        = tot_area_nods_in_ib_elem + mesh%areasvol(:,iceberg_node)
             else
                 ib_nods_in_ib_elem(i)           = 0
             end if
@@ -107,15 +147,13 @@ type(t_partit), intent(inout), target :: partit
 
         do i=1, 3
             iceberg_node=ib_nods_in_ib_elem(i)
-            ! Halo nodes are marked 0 above. Test that before indexing, since
-            ! Fortran does not promise to short-circuit .or. and Intel does not.
-            if (iceberg_node <= 0) cycle
-            ! Skip nodes with no ocean column; do NOT skip valid cavity nodes
-            if (mesh%ulevels_nod2d(iceberg_node) == 0) cycle
+            ! freshwater only on open-ocean nodes (cavity nodes have no surface area)
+            if (iceberg_node <= 0) cycle   ! halo node; no short-circuit in Fortran
+            if (mesh%ulevels_nod2d(iceberg_node) /= 1) cycle
 
             if (iceberg_node>0) then
                 ! Guard: tot_area at level 1 is zero when all element nodes are cavity nodes
-                ! (mesh%area(1,cavity_node)==0), which would give division by zero / NaN.
+                ! (mesh%areasvol(1,cavity_node)==0), which would give division by zero / NaN.
                 if (tot_area_nods_in_ib_elem(1) > 0.0) then
                     ibfwbv(iceberg_node) = ibfwbv(iceberg_node) - fwbv_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
                     ibfwb(iceberg_node) = ibfwb(iceberg_node) - fwb_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
@@ -127,55 +165,73 @@ type(t_partit), intent(inout), target :: partit
                         ibiron(iceberg_node) = ibiron(iceberg_node) - iron_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
                     end if
                 end if
-                !ibhf(iceberg_node) = ibhf(iceberg_node) - hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(1)
-
-                ! Guard against idx_d=0 (can happen if nlevels_nod2D is 0 or loop didn't execute)
-                if (idx_d(i) <= 0) cycle
-
-                do j=1,idx_d(i)
-                    lev_up  = mesh%zbar_3d_n(j, iceberg_node)
-                    if( j==mesh%nlevels_nod2D(iceberg_node) ) then
-                        lev_low = mesh%zbar_n_bot(iceberg_node)
-                    else
-                        lev_low = mesh%zbar_3d_n(j+1, iceberg_node)
-                    end if
-                    dz = abs( lev_low - lev_up )
-                    if( (abs(lev_low)>=abs(depth_ib)) .and. (abs(lev_up)<abs(depth_ib)) ) then 
-                        dz = abs(abs(lev_up) - abs(depth_ib))
-                    end if              
-                   
-                    ! Also guard tot_area(j): at levels where only some nodes extend,
-                    ! the remaining nodes contribute zero area, making tot_area very small.
-                    if( abs(depth_ib) > 0.0 .and. tot_area_nods_in_ib_elem(j) > 0.0 ) then
-                        ibhf_n(j,iceberg_node) = ibhf_n(j,iceberg_node) & 
-                                                    - (hfbv_flux_ib(ib,j)+hfl_flux_ib(ib,j)) & 
-                                                    / tot_area_nods_in_ib_elem(j)
-                    end if
-                end do
-                
-                if( idx_d(i) > 1 ) then
-                    if (tot_area_nods_in_ib_elem(idx_d(i)) > 0.0) &
-                        ibhf_n(idx_d(i),iceberg_node) = ibhf_n(idx_d(i),iceberg_node) - 0.5 * hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(idx_d(i))
-                    if (tot_area_nods_in_ib_elem(idx_d(i)-1) > 0.0) &
-                        ibhf_n(idx_d(i)-1,iceberg_node) = ibhf_n(idx_d(i)-1,iceberg_node) - 0.5 * hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(idx_d(i)-1)
-                else if( idx_d(i) == 1 ) then
-                    if (tot_area_nods_in_ib_elem(idx_d(i)) > 0.0) &
-                        ibhf_n(idx_d(i),iceberg_node) = ibhf_n(idx_d(i),iceberg_node) - hfb_flux_ib(ib) / tot_area_nods_in_ib_elem(idx_d(i))
-                end if
-                
-                ! Wave erosion heat applied at level 1 only on open-ocean nodes (ulevels==1).
-                ! Cavity nodes (ulevels>1) skip nz=1 in oce_ale_tracer, so setting ibhf_n(1)
-                ! for them wastes the flux and overcounts the heat on the open-ocean node.
-                if( height_ib_single .ne. 0.0 .and. tot_area_nods_in_ib_elem(1) > 0.0 &
-                        .and. mesh%ulevels_nod2d(iceberg_node) == 1 ) then
-                    ibhf_n(1,iceberg_node) = ibhf_n(1,iceberg_node) - hfe_flux_ib(ib) &
-                            !* abs(height_ib_single) &
-                            !* ((abs(height_ib_single)-abs(depth_ib))/abs(height_ib_single)) &
-                            / tot_area_nods_in_ib_elem(1)
-                end if
             end if
         end do
+
+        ! No open-ocean node of this element is owned by this rank, but the
+        ! element has open-ocean nodes on other ranks (cavity front cut by a
+        ! partition boundary): hand the freshwater over to them through
+        ! fw_handover_block, summed in iceberg_calculation and deposited by
+        ! icb_deposit_handover with the same per-area density as above.
+        if (tot_area_nods_in_ib_elem(1) <= 0.0) then
+            k = 8*(ib-1)
+            asum_open = 0.0
+            do i=1,3
+                iceberg_node=mesh%elem2d_nodes(i,localelement)
+                if (iceberg_node <= partit%mydim_nod2d) cycle
+                if (mesh%ulevels_nod2d(iceberg_node) /= 1) cycle
+                if (mesh%areasvol(1,iceberg_node) <= 0.0) cycle
+                asum_open = asum_open + mesh%areasvol(1,iceberg_node)
+                fw_handover_block(k+i) = real(partit%myList_nod2D(iceberg_node))
+            end do
+            if (asum_open > 0.0) then
+                fw_handover_block(k+4) = -fwbv_flux_ib(ib) / asum_open
+                fw_handover_block(k+5) = -fwb_flux_ib(ib)  / asum_open
+                fw_handover_block(k+6) = -fwl_flux_ib(ib)  / asum_open
+                fw_handover_block(k+7) = -fwe_flux_ib(ib)  / asum_open
+                if (use_icb_iron) fw_handover_block(k+8) = -iron_flux_ib(ib) / asum_open
+            end if
+        end if
+
+        ! heat: lateral per layer, basal half in the keel layer and half above,
+        ! wave erosion at the surface of open-ocean nodes
+        do j=1, size(hfl_flux_ib,2)
+            call deposit_heat(hfbv_flux_ib(ib,j)+hfl_flux_ib(ib,j), (/j,j,j/), .false.)
+        end do
+        call deposit_heat(0.5*hfb_flux_ib(ib), idx_d, .false.)
+        call deposit_heat(0.5*hfb_flux_ib(ib), idx_d-1, .false.)
+        if (height_ib_single .ne. 0.0) call deposit_heat(hfe_flux_ib(ib), (/1,1,1/), .true.)
     end if
+
+contains
+
+    ! Spread heat flux Q [W] over the owned nodes of the element, node i at
+    ! layer lev(i) clamped into its water column, weighted by mesh%area there.
+    ! oce_ale_tracer applies ibhf_n*area, so the total is conserved.
+    subroutine deposit_heat(Q, lev, open_ocean_only)
+        real,    intent(in) :: Q
+        integer, intent(in) :: lev(3)
+        logical, intent(in) :: open_ocean_only
+        integer :: ii, nn, kk(3)
+        real    :: asum
+        if (Q == 0.0) return
+        asum = 0.0
+        kk   = 0
+        do ii=1,3
+            nn = ib_nods_in_ib_elem(ii)
+            if (nn <= 0) cycle
+            if (mesh%ulevels_nod2d(nn) == 0) cycle
+            if (open_ocean_only .and. mesh%ulevels_nod2d(nn) > 1) cycle
+            kk(ii) = max(min(lev(ii), mesh%nlevels_nod2D(nn)-1), mesh%ulevels_nod2d(nn))
+            asum = asum + mesh%area(kk(ii), nn)
+        end do
+        if (asum <= 0.0) return
+        do ii=1,3
+            nn = ib_nods_in_ib_elem(ii)
+            if (kk(ii) > 0) ibhf_n(kk(ii),nn) = ibhf_n(kk(ii),nn) - Q/asum
+        end do
+    end subroutine deposit_heat
+
 end subroutine prepare_icb2fesom
 
 subroutine icb2fesom(mesh, partit, ice)
@@ -272,7 +328,7 @@ end subroutine icb2fesom
 ! this aggregate cap as a backstop. The diagnostic below quantifies the
 ! energy leak so it's monitored rather than silently ignored.
 !
-! Toggle via namelist /icebergs/ l_cap_ibhf_n (default .true.).
+! Toggle via namelist /icebergs/ l_cap_ibhf_n (default .false.).
 !_______________________________________________________________________________
 subroutine cap_ibhf_n(tracers, mesh, partit)
     use o_param
@@ -292,17 +348,16 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
     ! halo nodes), then MPI-summed and logged on PE 0.
     real(kind=WP)  :: heat_disc_loc, heat_disc_glob
     integer        :: cells_capped_loc, cells_capped_glob
-    ! Lowest temperature we allow iceberg cooling to drive a cell to.
-    ! Slightly above the freezing point of seawater at S~34, so the cap kicks
-    ! in before we reach the freezing point and protects the blow-up check.
-    real(kind=WP), parameter :: ibhf_n_t_threshold = -1.85_WP
+    ! Lowest temperature we allow iceberg cooling to drive a cell to:
+    ! local freezing point Tf(S,z) (as in the 3-eq. solver) + 0.02 K
+    real(kind=WP)  :: ibhf_n_t_threshold
 
     if (turn_off_hf .or. .not. l_cap_ibhf_n) return
 
     heat_disc_loc    = 0.0_WP
     cells_capped_loc = 0
 
-!$OMP PARALLEL DO PRIVATE(n, nz, nzmin, nzmax, t_now, hloc, ibhf_n_min, dheat_cell) &
+!$OMP PARALLEL DO PRIVATE(n, nz, nzmin, nzmax, t_now, hloc, ibhf_n_min, dheat_cell, ibhf_n_t_threshold) &
 !$OMP             REDUCTION(+: heat_disc_loc, cells_capped_loc)
     do n = 1, partit%myDim_nod2D + partit%eDim_nod2D
         nzmin = mesh%ulevels_nod2D(n)
@@ -312,6 +367,8 @@ subroutine cap_ibhf_n(tracers, mesh, partit)
             hloc = mesh%hnode(nz, n)
             if (hloc <= 0.0_WP) cycle
             t_now = tracers%data(1)%values(nz, n)
+            ibhf_n_t_threshold = -0.0575_WP*tracers%data(2)%values(nz, n) + 0.0901_WP &
+                                 + 7.61e-4_WP*mesh%Z_3d_n(nz, n) + 0.02_WP
             if (t_now <= ibhf_n_t_threshold) then
                 ! Water already at/below the safe threshold; disallow further
                 ! iceberg-driven cooling entirely.

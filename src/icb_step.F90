@@ -67,6 +67,8 @@ subroutine iceberg_calculation(ice, mesh, partit, dynamics, istep)
  real,dimension(16*ib_num):: arr_block_red				!=
  integer,dimension(ib_num):: elem_block_red				!=
  integer,dimension(ib_num):: pe_block_red				!=
+ integer,dimension(ib_num):: elem_snap  ! all bergs' elements/areas for the
+ real,dimension(ib_num)   :: area_snap  ! cell-saturation checks in step1/2
  integer    :: n
  real, dimension(4*ib_num):: vl_block_red				!=
  !integer,dimension(ib_num):: grounded_int, grounded_int_red		!=
@@ -105,6 +107,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
  pe_block = 0
  !for communication of averaged volume losses
  vl_block = 0.0
+ fw_handover_block = 0.0
 
  !the original routine iceberg_step has been splitted 
  !in the part before (step1) and after (step2) communication
@@ -115,7 +118,17 @@ type(t_dyn)   , intent(inout), target :: dynamics
  
  !============================= STEP 1 =================================!
  
- 
+ do ib=1, ib_num
+  if( (.not.melted(ib)) .and. (.not.find_iceberg_elem(ib)) .and. &
+      real(istep) > real(step_per_day)*calving_day(ib) ) then
+    elem_snap(ib) = iceberg_elem(ib)
+    area_snap(ib) = length_ib(ib)*width_ib(ib)*scaling(ib)
+  else
+    elem_snap(ib) = 0
+    area_snap(ib) = 0.0
+  end if
+ end do
+
  do ib=1, ib_num
   lastsubstep = .false.
   if( real(istep) > real(step_per_day)*calving_day(ib) ) then !iceberg calved
@@ -128,7 +141,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
                             conc_sill(ib),P_sill(ib), rho_h2o(ib),rho_air(ib),rho_ice(ib),	   	& 
                             u_ib(ib),v_ib(ib), iceberg_elem(ib), find_iceberg_elem(ib), lastsubstep,&
                             f_u_ib_old(ib), f_v_ib_old(ib), l_semiimplicit,   &
-                            semiimplicit_coeff, AB_coeff, istep)			
+                            semiimplicit_coeff, AB_coeff, istep, elem_snap, area_snap)
     end if 
   end if
  end do
@@ -228,12 +241,35 @@ completed = .false.
      end if
  end do
 
+ ! freshwater that step1 could not deposit on the computing rank (see prepare_icb2fesom)
+!$omp critical
+ call MPI_IAllREDUCE(MPI_IN_PLACE, fw_handover_block, 8*ib_num, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+!$omp end critical
+
+ completed = .false.
+ t_start_block = MPI_Wtime()
+ do while (.not. completed)
+!$omp critical
+  CALL MPI_TEST(req, completed, status, partit%MPIERR_IB)
+!$omp end critical
+     if (.not. completed .and. (MPI_Wtime() - t_start_block) > block_reduce_timeout) then
+      write(*,*) 'FATAL: fw_handover_block Allreduce deadlock on rank ', partit%mype, &
+           ' after ', block_reduce_timeout, ' s (iceberg_calculation, istep=', istep, ')'
+      call MPI_Abort(MPI_COMM_WORLD, 1, block_reduce_ierr)
+     end if
+ end do
+ call icb_deposit_handover(mesh, partit, fw_handover_block)
+
  buoy_props=0.
 
  t2=MPI_Wtime()   
   
  
  !============================= STEP 2 =================================!
+
+ do ib=1, ib_num
+   area_snap(ib) = arr_block_red((ib-1)*16+2) * arr_block_red((ib-1)*16+3) * scaling(ib)
+ end do
 
  do ib=1, ib_num
 
@@ -262,7 +298,7 @@ completed = .false.
                             u_ib(ib),v_ib(ib), iceberg_elem(ib), find_iceberg_elem(ib), lastsubstep,&
                             f_u_ib_old(ib), f_v_ib_old(ib), l_semiimplicit,   &
                             semiimplicit_coeff, AB_coeff, istep, elem_block_red, &
-                            pe_block_red)
+                            pe_block_red, area_snap)
     end if
   end if
 end do
@@ -313,7 +349,7 @@ subroutine iceberg_step1(ice, mesh, partit, dynamics, ib, height_ib_single,lengt
 			u_ib,v_ib, iceberg_elem, find_iceberg_elem, 	   &
 			lastsubstep, f_u_ib_old,	   &
 			f_v_ib_old, l_semiimplicit, semiimplicit_coeff,    &
-			AB_coeff, istep)
+			AB_coeff, istep, elem_snap, area_snap)
 			
  !============================= MODULES & DECLARATIONS =========================================!=
  												!=
@@ -321,7 +357,7 @@ subroutine iceberg_step1(ice, mesh, partit, dynamics, ib, height_ib_single,lengt
  use g_rotate_grid	!for subroutine g2r, logfile_outfreq					!=
  use g_config, only: steps_per_ib_step, l_allowgrounding
  !=
-use iceberg_params, only: length_ib, width_ib, scaling, elem_block, elem_area_glob !, smallestvol_icb, arr_block, elem_block, l_geo_out, icb_outfreq, l_allowgrounding, draft_scale, reject_elem, melted, grounded !, length_ib, width_ib, scaling
+use iceberg_params, only: scaling, elem_block, elem_area_glob !, smallestvol_icb, arr_block, elem_block, l_geo_out, icb_outfreq, l_allowgrounding, draft_scale, reject_elem, melted, grounded !, length_ib, width_ib, scaling
 !#else
 ! use iceberg_params, only: smallestvol_icb, arr_block, elem_block, l_geo_out, icb_outfreq, l_allowgrounding, draft_scale, melted, grounded, scaling !, length_ib, width_ib, scaling
 !#endif
@@ -330,7 +366,12 @@ use iceberg_params, only: length_ib, width_ib, scaling, elem_block, elem_area_gl
  
  logical                :: reject_tmp 
  logical                :: melted_local
+ logical                :: coast_hit
+ integer                :: loc_elem, it
+ real                   :: dlon_p, dlat_p, s_in, s_out, s_mid, w_p(3)
  integer, intent(in)	:: ib, istep
+ integer, intent(in)	:: elem_snap(ib_num)
+ real,    intent(in)	:: area_snap(ib_num)
  real,    intent(inout)	:: height_ib_single,length_ib_single,width_ib_single
  real,    intent(inout)	:: lon_deg,lat_deg
  real, 	  intent(in)	:: Co,Ca,Ci, Cdo_skin,Cda_skin
@@ -372,7 +413,6 @@ use iceberg_params, only: length_ib, width_ib, scaling, elem_block, elem_area_gl
  logical   			:: i_have_element					!=
  real	   			:: left_mype						!=
  integer   			:: old_element						!=
- integer   			:: flux_elem
  real(kind=WP) 			:: t0, t1, t2, t3, t4, t5, t6, t7, t8                   !=
  											!=
  !for restart										!=
@@ -383,6 +423,7 @@ use iceberg_params, only: length_ib, width_ib, scaling, elem_block, elem_area_gl
  real               :: fact                 ! factor to scale down the velocity of grounded icebergs 
  											!=
  real, dimension(2)             :: coords_tmp
+ real                           :: dist_moved
 ! integer, pointer  :: mype
 type(t_ice),  intent(inout), target :: ice
 type(t_mesh), intent(in) , target :: mesh
@@ -440,10 +481,10 @@ type(t_dyn)   , intent(inout), target :: dynamics
    
    
    if (use_cavity) then
-      reject_tmp = all( (mesh%cavity_depth(mesh%elem2D_nodes(:,iceberg_elem))/=0.0) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,iceberg_elem))==0.0) )
+      reject_tmp = all( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,iceberg_elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,iceberg_elem))==0.0) )
       if(reject_tmp) then
 !       write(*,*) " * set IB elem ",iceberg_elem,"to zero for IB=",ib
-!       write(*,*) " cavity: ",all((mesh%cavity_depth(mesh%elem2D_nodes(:,iceberg_elem))/=0.0))
+!       write(*,*) " cavity: ",all((mesh%ulevels_nod2D(mesh%elem2D_nodes(:,iceberg_elem)) > 1))
 !       write(*,*) " boundary: ", all(mesh%bc_index_nod2D(mesh%elem2D_nodes(:,iceberg_elem))==1)
        iceberg_elem=0 !reject element
        i_have_element=.false.
@@ -456,6 +497,16 @@ type(t_dyn)   , intent(inout), target :: dynamics
   end if
   call com_integer(partit, i_have_element, iceberg_elem, ib=ib)
  
+  if(iceberg_elem .EQ. 0) then
+     ! start position in no acceptable element (ice-shelf cavity, coast or
+     ! outside the mesh, e.g. a seed behind FESOM's ice-shelf front): move the
+     ! berg to the nearest acceptable element instead of aborting the run
+     call icb_nearest_valid_elem(mesh, partit, lon_rad, lat_rad, iceberg_elem, i_have_element, dist_moved)
+     if (partit%mype==0) write(*,*) 'WARNING: iceberg ', ib, ' at rot. coords ', lon_deg, lat_deg, &
+          ' is in no acceptable element; moved ', dist_moved, ' km to elem ', iceberg_elem
+     lon_deg = lon_rad/rad
+     lat_deg = lat_rad/rad
+  end if
   if(iceberg_elem .EQ. 0) then
         write(*,*) 'IB ',ib,' rot. coords:', lon_deg, lat_deg !,lon_rad, lat_rad
         write(*,*) 'FATAL: iceberg ', ib, ' outside model domain on rank ', partit%mype
@@ -556,8 +607,11 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
       ! depending on how deep it penetrates the sea floor ... (Marsh etl al. https://doi.org/10.5194/gmd-8-1547-2015)  
       if (l_allowgrounding == 1) then
         fact=1.0-( (draft_scale(ib)*abs(depth_ib)-Zdepth) / (draft_scale(ib)*abs(depth_ib)) ) 
+        fact=max(0.0, min(1.0, fact))
         u_ib = u_ib*fact
         v_ib = v_ib*fact
+        new_u_ib = new_u_ib*fact   ! trajectory() stores the new velocity
+        new_v_ib = new_v_ib*fact
         ! ... and print a message if verbose output is enabled
         if (lverbose_icb) write(*,*) 'iceberg ib ', ib, 'reduced velocity: u_ib=',u_ib,'m/s; v_ib=',v_ib,'m/s,',' fact:', fact
       
@@ -593,11 +647,26 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
     t3=MPI_Wtime()
     iceberg_elem=partit%myList_elem2D(iceberg_elem)  	!global
   
-    if(left_mype > 0.) then
+    ! coast handling only if the berg hit (or may have crossed) the coast;
+    ! a berg that only changed rank is found by the global search in step2.
+    ! Separate ifs: Fortran does not short-circuit, and local_idx_of is 0
+    ! for halo elements.
+    coast_hit = (left_mype == ELEM_REJECTED)
+    if (left_mype == ELEM_NOT_FOUND) then
+      loc_elem = local_idx_of(iceberg_elem)
+      ! coastal or shelf node in the element (inline: iceberg_params::coastal_nodes
+      ! compiles to an abort with this compiler)
+      if (loc_elem > 0) then
+        coast_hit = any(mesh%bc_index_nod2D(mesh%elem2D_nodes(:,loc_elem)) == 0.0)
+        if (use_cavity) coast_hit = coast_hit .or. &
+          any(mesh%ulevels_nod2D(mesh%elem2D_nodes(:,loc_elem)) > 1)
+      end if
+    end if
+    if(coast_hit) then
       lon_rad = old_lon
       lat_rad = old_lat
       t4=MPI_Wtime()
-      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem))
+      call parallel2coast(mesh,partit, new_u_ib, new_v_ib, lon_rad,lat_rad, local_idx_of(iceberg_elem), ib, iceberg_elem)
       t5=MPI_Wtime()
       call trajectory(lon_rad,lat_rad, new_u_ib,new_v_ib, new_u_ib,new_v_ib, &
 		      lon_deg,lat_deg,old_lon,old_lat, dt*REAL(steps_per_ib_step))
@@ -611,6 +680,35 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
 
       t8=MPI_Wtime()
       iceberg_elem=partit%myList_elem2D(iceberg_elem)  	!global
+      ! still blocked (e.g. overshoots a corner of the coast/shelf front):
+      ! move the berg to where its path leaves the old element and stop it
+      ! there (a held berg keeping its full velocity never moves but melts
+      ! with it)
+      if (left_mype == ELEM_REJECTED) then
+        loc_elem = local_idx_of(iceberg_elem)
+        dlon_p = modulo(lon_deg - old_lon/rad + 180.0, 360.0) - 180.0
+        dlat_p = lat_deg - old_lat/rad
+        s_in = 0.0
+        s_out = 1.0
+        do it = 1, 12   ! bisection for the exit point of the path
+          s_mid = 0.5*(s_in + s_out)
+          call locbafu_2D(mesh, partit, w_p, loc_elem, &
+                          [old_lon/rad + s_mid*dlon_p, old_lat/rad + s_mid*dlat_p])
+          if (all(w_p >= 0.0)) then
+            s_in = s_mid
+          else
+            s_out = s_mid
+          end if
+        end do
+        lon_deg   = old_lon/rad + s_in*dlon_p
+        lat_deg   = old_lat/rad + s_in*dlat_p
+        lon_deg   = modulo(lon_deg + 180.0, 360.0) - 180.0
+        lon_rad   = lon_deg*rad
+        lat_rad   = lat_deg*rad
+        u_ib      = 0.0
+        v_ib      = 0.0
+        left_mype = ELEM_FOUND
+      end if
     end if
   end if		   
   !================END OF TRAJECTORY CALCULATION=====================
@@ -629,9 +727,9 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
       area_ib_tot = length_ib_single*width_ib_single*scaling(ib)
     end select
 !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(idx) REDUCTION(+:area_ib_tot)
-    do idx = 1, size(elem_block)
-        if (elem_block(idx) == iceberg_elem) then
-            area_ib_tot = area_ib_tot + length_ib(idx) * width_ib(idx) * scaling(idx)
+    do idx = 1, ib_num
+        if (idx /= ib .and. elem_snap(idx) == iceberg_elem) then
+            area_ib_tot = area_ib_tot + area_snap(idx)
         end if
     end do
 !$OMP END PARALLEL DO
@@ -669,11 +767,7 @@ if((local_idx_of(iceberg_elem)>0) .and. (local_idx_of(iceberg_elem)<=partit%myDi
   pe_block(ib)=partit%mype
 
   volume_ib=height_ib_single*length_ib_single*width_ib_single
-  ! an iceberg that moved into a halo element melts into the element it left;
-  ! the new element's owner takes it over at the next step
-  flux_elem = local_idx_of(iceberg_elem)
-  if (flux_elem == 0) flux_elem = local_idx_of(old_element)
-  call prepare_icb2fesom(mesh,partit,ib,i_have_element,flux_elem,depth_ib_premelt,height_ib_premelt)
+  call prepare_icb2fesom(mesh,partit,ib,i_have_element,local_idx_of(old_element),depth_ib_premelt,height_ib_premelt) ! element where melt was computed
  end if !processor has element?
 end if !... and first node belongs to processor?
 
@@ -698,7 +792,7 @@ subroutine iceberg_step2(mesh, partit,arr, elem_from_block, ib, height_ib_single
 			u_ib,v_ib, iceberg_elem, find_iceberg_elem, 	   &
 			lastsubstep, f_u_ib_old,	   &
 			f_v_ib_old, l_semiimplicit, semiimplicit_coeff,    &
-			AB_coeff, istep, elem_block_red, pe_block_red)
+			AB_coeff, istep, elem_block_red, pe_block_red, area_snap)
 			
  !============================= MODULES & DECLARATIONS =========================================!=
  												!=
@@ -708,7 +802,7 @@ subroutine iceberg_step2(mesh, partit,arr, elem_from_block, ib, height_ib_single
  use g_comm_auto
 !=
 use g_comm
-use iceberg_params, only: length_ib, width_ib, scaling !, smallestvol_icb, arr_block, elem_block, l_geo_out, icb_outfreq, l_allowgrounding, draft_scale, reject_elem, melted, grounded !, length_ib, width_ib, scaling
+use iceberg_params, only: scaling !, smallestvol_icb, arr_block, elem_block, l_geo_out, icb_outfreq, l_allowgrounding, draft_scale, reject_elem, melted, grounded !, length_ib, width_ib, scaling
 !#else
 ! use iceberg_params, only: smallestvol_icb, buoy_props, bvl_mean, lvlv_mean, lvle_mean, lvlb_mean, ascii_out, l_geo_out, icb_outfreq, l_allowgrounding, draft_scale, elem_block
 !#endif
@@ -732,6 +826,7 @@ use iceberg_params, only: length_ib, width_ib, scaling !, smallestvol_icb, arr_b
  real,    intent(in)	:: AB_coeff						
  integer, intent(in), dimension(ib_num):: elem_block_red				!=
  integer, intent(in), dimension(ib_num):: pe_block_red				!=
+ real,    intent(in), dimension(ib_num):: area_snap
  
  integer, dimension(:), save, allocatable :: local_idx_of
  real      			:: depth_ib, volume_ib, mass_ib
@@ -845,7 +940,7 @@ type(t_partit), intent(inout), target :: partit
            u_ib    = 0.
            v_ib    = 0.
    else if((cell_saturation>0) .and. (iceberg_elem.ne.old_element)) then
-     if (partit%mype==0) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
+     if (partit%mype==0 .and. lverbose_icb) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
      elem_area_tmp = elem_area_glob(iceberg_elem)
      select case(cell_saturation) !num of coastal points
       case(1) 
@@ -857,7 +952,7 @@ type(t_partit), intent(inout), target :: partit
      do idx = 1, size(elem_block_red)
          if (elem_block_red(idx) == iceberg_elem) then
      !        write(*,*) " * Found element ",elem_block_red(idx), " for ib ",idx, ", elem_area=",elem_area_tmp
-             area_ib_tot = area_ib_tot + length_ib(idx) * width_ib(idx) * scaling(idx)
+             area_ib_tot = area_ib_tot + area_snap(idx)
          end if
      end do
 !$OMP END PARALLEL DO
@@ -884,7 +979,7 @@ type(t_partit), intent(inout), target :: partit
          end if
      end if
    else 
-     if (partit%mype==0) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
+     if (partit%mype==0 .and. lverbose_icb) write(*,*) 'iceberg ',ib, ' changed PE or was very fast'
    end if
  end if
  
@@ -1116,13 +1211,15 @@ end subroutine depth_bathy
 !****************************************************************************************************************************
 !****************************************************************************************************************************
 
-subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem)
+subroutine parallel2coast(mesh, partit,u, v, lon,lat, elem, ib, elem_global)
  use iceberg_params, only: coastal_nodes
+ use g_config, only: lverbose_icb
  implicit none
  
  real, intent(inout) 	:: u, v 	!velocity
  real, intent(in)	:: lon, lat 	!radiant
  integer, intent(in)	:: elem
+ integer, intent(in)    :: ib, elem_global
  
  integer :: fld_tmp
  integer, dimension(3) :: n
@@ -1135,9 +1232,14 @@ type(t_partit), intent(inout), target :: partit
   
   if( use_cavity ) then
     !fld_tmp = coastal_nodes(mesh, partit, elem)
-    fld_tmp =  count( (mesh%cavity_depth(mesh%elem2D_nodes(:,elem))/=0.0) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
+    fld_tmp =  count( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
   else
     fld_tmp =  count( (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
+  end if
+
+  if( lverbose_icb ) then
+    write(*,*) " - running parallel2coast for  IB ",ib," on elem ",elem_global,", fld_tmp=",fld_tmp
+    write(*,*) " - u_old, v_old =",u,v
   end if
   
   SELECT CASE ( fld_tmp ) !num of coastal points
@@ -1152,14 +1254,14 @@ type(t_partit), intent(inout), target :: partit
     do m = 1, 3
       node = mesh%elem2D_nodes(m,elem)
       if( use_cavity ) then
-        if( mesh%bc_index_nod2D(node)==0.0 .OR.  (mesh%cavity_depth(node)/=0.0) ) then
+        if( mesh%bc_index_nod2D(node)==0.0 .OR.  (mesh%ulevels_nod2D(node) > 1) ) then
           n(1) = node
         else
           n(i) = node
           i = i + 1
         end if
       else
-        if( mesh%bc_index_nod2D(node)==1 ) then
+        if( mesh%bc_index_nod2D(node)==0 ) then
           n(1) = node
         else
           n(i) = node
@@ -1182,12 +1284,12 @@ type(t_partit), intent(inout), target :: partit
       node = mesh%elem2D_nodes(m,elem) 
       if( use_cavity ) then
         !if( (mesh%bc_index_nod2D(node)==1) .OR. (cavity_flag_nod2d(node)==1)) then
-        if( mesh%bc_index_nod2D(node)==0.0 .OR.  (mesh%cavity_depth(node)/=0.0) ) then
+        if( mesh%bc_index_nod2D(node)==0.0 .OR.  (mesh%ulevels_nod2D(node) > 1) ) then
          n(i) = node
          i = i+1
         end if
       else
-        if( mesh%bc_index_nod2D(node)==1 ) then
+        if( mesh%bc_index_nod2D(node)==0 ) then
          n(i) = node
          i = i+1
         end if
@@ -1208,6 +1310,9 @@ type(t_partit), intent(inout), target :: partit
  
  u = velocity(1)
  v = velocity(2)
+  if( lverbose_icb ) then
+    write(*,*) " - u_new, v_new =",u,v
+  end if
 
 end subroutine parallel2coast
 
@@ -1217,6 +1322,7 @@ end subroutine parallel2coast
 
 
 subroutine projection(mesh, partit, velocity, n1, n2)
+use o_param, only: pi
 implicit none
  
  real, dimension(2), intent(inout) :: velocity
@@ -1228,8 +1334,10 @@ implicit none
 type(t_mesh), intent(in) , target :: mesh
 type(t_partit), intent(inout), target :: partit
 
- ! direction: node1 - node2 (pointing from 2 to 1)
- direction(1) = mesh%coord_nod2D(1, n1) - mesh%coord_nod2D(1, n2)
+ ! direction: node1 - node2 (pointing from 2 to 1), in metres east/north like
+ ! the velocity: wrap the longitude difference and scale it by cos(lat)
+ direction(1) = modulo(mesh%coord_nod2D(1, n1) - mesh%coord_nod2D(1, n2) + pi, 2.0*pi) - pi
+ direction(1) = direction(1) * cos(0.5*(mesh%coord_nod2D(2, n1) + mesh%coord_nod2D(2, n2)))
  direction(2) = mesh%coord_nod2D(2, n1) - mesh%coord_nod2D(2, n2)
  length = sqrt( direction(1)**2 + direction(2)**2 )
  direction(1) = direction(1)/length

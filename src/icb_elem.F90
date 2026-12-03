@@ -19,7 +19,11 @@ module iceberg_element
  public ::   find_new_iceberg_elem
  public ::   global2local
  public ::   com_integer
+ public ::   icb_nearest_valid_elem
  public ::   matrix_inverse_2x2
+
+ ! values of left_mype set by find_new_iceberg_elem
+ real, parameter, public :: ELEM_FOUND = 0.0, ELEM_REJECTED = 1.0, ELEM_NOT_FOUND = 2.0
 
  contains
 
@@ -373,7 +377,7 @@ type(t_partit), intent(inout), target :: partit
   if(i_have_element) then
    i_have_element= mesh%elem2D_nodes(1,elem) <= partit%myDim_nod2D !1 PE still .true.
    if (use_cavity) then 
-      reject_tmp = all( (mesh%cavity_depth(mesh%elem2D_nodes(:,elem))/=0.0) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
+      reject_tmp = all( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem))==0.0) )
       if(reject_tmp) then
       !if( reject_elem(mesh, partit, elem) ) then
        elem=0 !reject element
@@ -432,13 +436,14 @@ do m=1, 3
    old_iceberg_elem=elem_containing_n2
    if (use_cavity) then
       !if( reject_elem(mesh, partit, old_iceberg_elem) ) then
+      ! shelf nodes by ulevels: cavity_depth@node.out can disagree with the cavity levels
       if (elem_containing_n2 <= partit%myDim_elem2D) then
-         reject_tmp = all( (mesh%cavity_depth(mesh%elem2D_nodes(:,elem_containing_n2))/=0.0) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem_containing_n2))==0.0) )
+         reject_tmp = all( (mesh%ulevels_nod2D(mesh%elem2D_nodes(:,elem_containing_n2)) > 1) .OR. (mesh%bc_index_nod2D(mesh%elem2D_nodes(:,elem_containing_n2))==0.0) )
       else
          reject_tmp = halo_elem_reject(elem_containing_n2)
       end if
       if(reject_tmp) then
-         left_mype=1.0
+         left_mype=ELEM_REJECTED   ! shelf/coastal element
          !write(*,*) 'iceberg found in shelf region: left_mype = 1'
          old_iceberg_elem=ibelem_tmp
          ! Do NOT return here.  At a cavity boundary the trajectory endpoint
@@ -449,14 +454,7 @@ do m=1, 3
          cycle
       end if
    endif
-   ! A valid element WAS found.  Clear any left_mype raised by a cavity
-   ! element rejected earlier in this same search: the `cycle` above leaves
-   ! left_mype=1.0 set, and without this reset the routine returns a perfectly
-   ! good element while still reporting failure.  The caller then treats it as
-   ! "left the domain", resets the position and re-advects through
-   ! parallel2coast -- projecting the velocity along a coast the berg is not
-   ! near.  Only a search that finds nothing may report left_mype=1.0.
-   left_mype=0.0
+   left_mype=ELEM_FOUND   ! a rejected neighbour may have set it before
    RETURN 
   end if
  end do
@@ -464,7 +462,7 @@ end do
 
 !no element found (including old element!)
 !or the iceberg is way too fast..
-left_mype=1.0
+if (left_mype /= ELEM_REJECTED) left_mype=ELEM_NOT_FOUND
 end subroutine find_new_iceberg_elem
 
 
@@ -649,30 +647,14 @@ subroutine com_integer(partit, i_have_element, iceberg_element, ib)
  !leave most of a 2h20 compute-job walltime for a rerun once the root cause
  !is fixed, instead of burning the whole budget on a silent hang.
  real(kind=8), parameter :: com_integer_timeout = 300.0
- ! Send buffer for the non-owning branch.  It MUST be a named variable, not the
- ! literal 0 that used to be passed directly: MPI_IAllreduce is non-blocking, so
- ! the send buffer has to stay valid until the MPI_TEST loop below completes, and
- ! a literal may be passed via a compiler temporary that does not.  A non-owning
- ! PE could therefore contribute garbage instead of 0, making the MPI_SUM
- ! non-zero when NO PE owns the element.  iceberg_step2 then sees a non-zero
- ! iceberg_elem, skips its "iceberg_elem == 0 -> restore old position" branch,
- ! and the berg keeps a position no element contains -- observed in new_ism38 as
- ! 22-30 % of bergs ending each year a median 620 km OUTSIDE the mesh, sitting
- ! over grounded ice under ~2.5 km of ice.
- integer:: zero_send
 type(t_partit), intent(inout), target :: partit
 
 ! kh 10.02.22
- if(i_have_element) then
+ ! MPI_IN_PLACE on all ranks; a literal 0 is no valid buffer for a non-blocking call
+ if (.not. i_have_element) iceberg_element = 0
 !$omp critical
-     call MPI_IAllreduce(MPI_IN_PLACE, iceberg_element, 1, MPI_INTEGER, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+ call MPI_IAllreduce(MPI_IN_PLACE, iceberg_element, 1, MPI_INTEGER, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
 !$omp end critical
- else
-!$omp critical
-     zero_send = 0
-     call MPI_IAllreduce(zero_send,    iceberg_element, 1, MPI_INTEGER, MPI_SUM, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
-!$omp end critical
- end if
 
  !bugfix 2026-08-12: com_integer is a collective - every rank in
  !MPI_COMM_FESOM_IB must reach this call for a given iceberg, or the ranks
@@ -702,6 +684,99 @@ type(t_partit), intent(inout), target :: partit
  end do
 
  end subroutine com_integer
+
+
+ !***************************************************************************************************************************
+ ! A berg whose start position lies in no acceptable element (ice-shelf cavity,
+ ! coast, outside the mesh) is moved to the centroid of the nearest acceptable
+ ! element instead of aborting the run.  Collective over MPI_COMM_FESOM_IB like
+ ! com_integer: every rank searches its own elements, MINLOC picks the nearest,
+ ! that rank sends element and centroid.  lon_rad/lat_rad: rotated [rad].
+ !***************************************************************************************************************************
+subroutine icb_nearest_valid_elem(mesh, partit, lon_rad, lat_rad, elem_glob, i_have_element, dist_km)
+ use o_param,  only: r_earth
+ use g_config, only: use_cavity
+ implicit none
+ type(t_mesh),   intent(in)   , target :: mesh
+ type(t_partit), intent(inout), target :: partit
+ real,    intent(inout) :: lon_rad, lat_rad
+ integer, intent(out)   :: elem_glob
+ logical, intent(out)   :: i_have_element
+ real,    intent(out)   :: dist_km
+ integer      :: n, k, nd(3), best, root, req, ierr
+ integer      :: status(MPI_STATUS_SIZE)
+ logical      :: completed
+ real(kind=8) :: p(3), c(3), q(3), d, dmin, inbuf(2), outbuf(2), bc(3), t_start
+ real(kind=8), parameter :: timeout = 300.0
+
+ p = (/ cos(lat_rad)*cos(lon_rad), cos(lat_rad)*sin(lon_rad), sin(lat_rad) /)
+ dmin = huge(1.0_8)
+ best = 0
+ q    = 0.0
+ do n=1, partit%myDim_elem2D
+    nd = mesh%elem2D_nodes(1:3,n)
+    if (use_cavity) then
+       if (all( (mesh%ulevels_nod2D(nd) > 1) .OR. (mesh%bc_index_nod2D(nd)==0.0) )) cycle
+    end if
+    c = 0.0
+    do k=1,3
+       c = c + (/ cos(mesh%coord_nod2D(2,nd(k)))*cos(mesh%coord_nod2D(1,nd(k))), &
+                  cos(mesh%coord_nod2D(2,nd(k)))*sin(mesh%coord_nod2D(1,nd(k))), &
+                  sin(mesh%coord_nod2D(2,nd(k))) /)
+    end do
+    c = c / sqrt(sum(c**2))
+    d = sum((c-p)**2)
+    if (d < dmin) then
+       dmin = d
+       best = n
+       q    = c
+    end if
+ end do
+
+ inbuf = (/ dmin, real(partit%mype,8) /)
+!$omp critical
+ call MPI_IAllreduce(inbuf, outbuf, 1, MPI_2DOUBLE_PRECISION, MPI_MINLOC, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+!$omp end critical
+ completed = .false.
+ t_start = MPI_Wtime()
+ do while (.not. completed)
+!$omp critical
+    call MPI_TEST(req, completed, status, partit%MPIERR_IB)
+!$omp end critical
+    if (.not. completed .and. (MPI_Wtime() - t_start) > timeout) then
+       write(*,*) 'FATAL: icb_nearest_valid_elem MINLOC deadlock on rank ', partit%mype
+       call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+    end if
+ end do
+
+ root = nint(outbuf(2))
+ bc = 0.0
+ if (partit%mype == root .and. best > 0) &
+    bc = (/ real(partit%myList_elem2D(best),8), atan2(q(2),q(1)), asin(max(-1.0_8,min(1.0_8,q(3)))) /)
+!$omp critical
+ call MPI_Ibcast(bc, 3, MPI_DOUBLE_PRECISION, root, partit%MPI_COMM_FESOM_IB, req, partit%MPIERR_IB)
+!$omp end critical
+ completed = .false.
+ t_start = MPI_Wtime()
+ do while (.not. completed)
+!$omp critical
+    call MPI_TEST(req, completed, status, partit%MPIERR_IB)
+!$omp end critical
+    if (.not. completed .and. (MPI_Wtime() - t_start) > timeout) then
+       write(*,*) 'FATAL: icb_nearest_valid_elem Bcast deadlock on rank ', partit%mype
+       call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+    end if
+ end do
+
+ elem_glob      = nint(bc(1))
+ i_have_element = (partit%mype == root) .and. (elem_glob > 0)
+ dist_km        = 0.0
+ if (elem_glob > 0) then
+    lon_rad = bc(2)
+    lat_rad = bc(3)
+    dist_km = 2.0*r_earth*asin(min(sqrt(outbuf(1))/2.0, 1.0)) / 1000.0
+ end if
+end subroutine icb_nearest_valid_elem
 
 
 

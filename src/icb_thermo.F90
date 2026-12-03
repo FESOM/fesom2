@@ -17,6 +17,9 @@ module iceberg_thermodynamics
  public ::  potit_ib
  public ::  fcn_density
 
+ ! heat [J/kg] to warm iceberg ice from -20 degC to ~-1.9 degC (as in the 3-eq. solver)
+ real(kind=8), parameter, private :: dL_cold = (152.5+7.122*253.15)*18.1
+
  contains 
 
 !!=============================================================================
@@ -105,6 +108,7 @@ type(t_partit), intent(inout), target :: partit
         lev_low = mesh%zbar_3d_n(n+1, n2)
     end if
     
+    if( abs(lev_up)>=abs(depth_ib) ) exit   ! layer below the keel
     if( abs(lev_low)>=abs(depth_ib) ) then !.AND. (abs(lev_up)<=abs(depth_ib)) ) then
         dz = abs(lev_up - depth_ib)
     elseif(lev_low == lev_up) then
@@ -135,7 +139,7 @@ type(t_partit), intent(inout), target :: partit
     !M_v is a function of the 'thermal driving', NOT just sst! Cf. Neshyba and Josberger (1979)
     M_v = 0.00762 * T_d + 0.00129 * T_d**2
     M_v = M_v/86400.
-    H_v = M_v * rho_icb * L
+    H_v = M_v * rho_icb * (L + dL_cold)
     M_v_dz = M_v_dz + M_v*dz
     hfl_flux_ib(ib,n) = H_v * (2*length_ib*dz  + 2*length_ib*dz ) * scaling(ib)
     !fwl_flux_ib = M_v
@@ -161,7 +165,7 @@ type(t_partit), intent(inout), target :: partit
   ! which reverses the sign of the FW and heat flux delivered to the ocean,
   ! creating a runaway cooling feedback via the ALE bc_surface term. Clamp here.
   if (M_e < 0.0) M_e = 0.0
-  H_e = M_e * rho_icb * L
+  H_e = M_e * rho_icb * (L + dL_cold)
   
   ! check wave erosion potential
   ib_wave_erosion_pot = abs(H_e * dt * REAL(steps_per_ib_step) * 2 * length_ib * abs(height_ib) * scaling(ib))
@@ -213,8 +217,10 @@ subroutine iceberg_newdimensions(partit, ib, depth_ib,height_ib,length_ib,width_
   
   real			:: dh_b, dh_v, dh_e, dh_bv, bvl, lvl_b, lvl_v, lvl_e, tvl, volume_before, volume_after
   real			:: hf_scale
+  real, parameter	:: max_aspect_icb = 1000.0   ! real bergs >= 50 m thick stay below ~500
   integer		:: icbID
   logical		:: force_last_output
+  logical		:: l_height_gone
   real, dimension(4)	:: arr
   integer               :: istep
   ! LA: include latent heat 2023-04-04
@@ -248,14 +254,21 @@ type(t_partit), intent(inout), target :: partit
 					! surrounding one node
     volume_before=height_ib*length_ib*width_ib
 
-    if((tvl .ge. volume_before) .OR. (volume_before .le. smallestvol_icb)) then
-        ! Scale heat fluxes when melt exceeds remaining volume
-        hf_scale = volume_before / max(tvl, 1.0e-30)
-        hfb_flux_ib(ib)    = hfb_flux_ib(ib)    * hf_scale
-        hfe_flux_ib(ib)    = hfe_flux_ib(ib)    * hf_scale
-        hfbv_flux_ib(ib,:) = hfbv_flux_ib(ib,:) * hf_scale
-        hfl_flux_ib(ib,:)  = hfl_flux_ib(ib,:)  * hf_scale
-    	volume_after=0.0    	
+    ! melted out if basal melt removes the height (else branch: sqrt(V/0) -> NaN)
+    l_height_gone = (height_ib - dh_b <= 1.0e-3*height_ib)
+
+    if((tvl .ge. volume_before) .OR. (volume_before .le. smallestvol_icb) .OR. l_height_gone) then
+        if (tvl > volume_before) then
+            hf_scale = volume_before / tvl
+            hfb_flux_ib(ib)    = hfb_flux_ib(ib)    * hf_scale
+            hfe_flux_ib(ib)    = hfe_flux_ib(ib)    * hf_scale
+            hfbv_flux_ib(ib,:) = hfbv_flux_ib(ib,:) * hf_scale
+            hfl_flux_ib(ib,:)  = hfl_flux_ib(ib,:)  * hf_scale
+        else
+            ! remaining ice melts now: add its latent heat
+            hfe_flux_ib(ib) = hfe_flux_ib(ib) + (volume_before - tvl) * rho_icb * (L + dL_cold) / dt / REAL(steps_per_ib_step) * scaling(ib)
+        end if
+    	volume_after=0.0
 	    depth_ib = 0.0
     	height_ib= 0.0
     	length_ib= 0.0
@@ -283,10 +296,18 @@ type(t_partit), intent(inout), target :: partit
     
     	volume_after=height_ib*length_ib*width_ib
 
+        ! too flat (thinned by basal melt): reshape at constant volume
+        if (volume_after > 0.0 .and. length_ib > max_aspect_icb*height_ib) then
+            height_ib = (volume_after/max_aspect_icb**2)**(1.0/3.0)
+            length_ib = max_aspect_icb*height_ib
+            width_ib  = length_ib
+            depth_ib  = -height_ib * rho_icb/rho_h2o
+        end if
+
         !iceberg smaller than critical value after melting?
         if (volume_after .le. smallestvol_icb) then
             ! Add latent heat for remnant volume to erosion heat flux (bug 5)
-            hfe_flux_ib(ib) = hfe_flux_ib(ib) + (volume_before - tvl) * rho_icb * L / dt / REAL(steps_per_ib_step) * scaling(ib)
+            hfe_flux_ib(ib) = hfe_flux_ib(ib) + (volume_before - tvl) * rho_icb * (L + dL_cold) / dt / REAL(steps_per_ib_step) * scaling(ib)
             volume_after=0.0    	
 	        depth_ib = 0.0
     	    height_ib= 0.0
@@ -308,11 +329,15 @@ type(t_partit), intent(inout), target :: partit
 
     ! LA 2026 -- passive iron tracer.  The fw fluxes above are volume fluxes of
     ! meltwater [m3 s-1] (negative = leaving the iceberg) and already include
-    ! scaling(ib).  Multiplying by the Fe concentration of the ice [mol m-3]
-    ! gives the Fe release rate [mol s-1], with the same sign convention.
+    ! scaling(ib).  Multiplying by the Fe concentration of the meltwater
+    ! [mol m-3] gives the Fe release rate [mol s-1], with the same sign
+    ! convention.  Only melting releases Fe: a growing component (positive
+    ! flux, accreted seawater) takes up no Fe, since seawater holds far less
+    ! than the berg.
     if (use_icb_iron) then
-      iron_flux_ib(ib) = ( fwb_flux_ib(ib) + fwe_flux_ib(ib)                    &
-                         + fwbv_flux_ib(ib) + fwl_flux_ib(ib) ) * iron_conc_ib(ib)
+      iron_flux_ib(ib) = ( min(fwb_flux_ib(ib), 0.0) + min(fwe_flux_ib(ib), 0.0)  &
+                         + min(fwbv_flux_ib(ib), 0.0) + min(fwl_flux_ib(ib), 0.0) ) &
+                         * iron_conc_ib(ib)
     end if
 
     !stability criterion: icebergs are allowed to roll over
@@ -440,7 +465,7 @@ subroutine iceberg_heat_water_fluxes_3eq(partit, ib, M_b, H_b, T_ib,S_ib,v_rel, 
   real(kind=WP),parameter ::  tob=  -20.                       !temperatur at the ice surface
   !real(kind=WP),parameter ::  rhoi=  920.                      !mean ice density
   !real(kind=WP),parameter ::  rhoh2o=  1027.5		      !water density
-  real(kind=WP),parameter ::  rhoi=  850.0 		      !mean ice(berg) density (see values in icb_modules.F90)
+  real(kind=WP)           ::  rhoi                         != rho_icb(ib)
   real(kind=WP),parameter ::  cpw =  4180.0                    !Barnier et al. (1995)
   real(kind=WP),parameter ::  lhf =  3.33e+5                   !latent heat of fusion
   real(kind=WP),parameter ::  tdif=  1.54e-6                   !thermal conductivity of ice shelf !RG4190 / RG44027
@@ -451,6 +476,7 @@ subroutine iceberg_heat_water_fluxes_3eq(partit, ib, M_b, H_b, T_ib,S_ib,v_rel, 
 type(t_partit), intent(inout), target :: partit
 !==================== MODULES & DECLARATIONS ==========================!= 
 
+     rhoi = rho_icb(ib)
      temp = T_ib
      sal = S_ib
      zice = depth_ib !(<0)
@@ -593,7 +619,7 @@ subroutine potit_ib(ib,salz,pt,pres,rfpres,tin)
   ! eines Iterationsverfahrens aus.
 
   integer ib
-  integer iter
+  integer iter, ierr
   real salz,pt,pres,rfpres,tin
   real epsi,tpmd,pt1,ptd
 
@@ -610,7 +636,7 @@ subroutine potit_ib(ib,salz,pt,pres,rfpres,tin)
   write(*,*) ' WARNING FOR ICEBERG #',ib
   write(*,*) ' in-situ temperature calculation has not converged.'
   write(*,*) ' values: salt ', salz,', pot. temp ',pt, ', pressure ', pres, ', refpressure ', rfpres, ', temp ', tin
-  stop
+  call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
   return
 end subroutine potit_ib
 

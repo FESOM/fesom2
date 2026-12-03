@@ -6,6 +6,7 @@ module icb_allocate_module
     USE o_param
     USE MOD_PARTIT
     USE MOD_MESH
+    USE par_support_module, only: par_abort
 
     implicit none
 
@@ -16,9 +17,15 @@ contains
 
 subroutine allocate_icb(partit, mesh)
 
+
   integer       :: n2
 type(t_partit), intent(inout), target :: partit
 type(t_mesh), intent(in), target :: mesh
+  ! the iceberg code reads mesh%cavity_depth per node, but it is per element here
+  if (use_cavity .and. use_cavityonelem) then
+    if (partit%mype==0) write(*,*) 'FATAL: icebergs do not support use_cavityonelem=.true.'
+    call par_abort(partit%MPI_COMM_FESOM, partit%mype)
+  end if
   n2=partit%myDim_nod2D+partit%eDim_nod2D
   icb_outfreq = step_per_day / steps_per_ib_step
 
@@ -133,6 +140,8 @@ type(t_mesh), intent(in), target :: mesh
   call init_halo_elems(partit, mesh)
 
   allocate(vl_block(4*ib_num))
+  allocate(fw_handover_block(8*ib_num))
+  fw_handover_block = 0.0
   allocate(buoy_props(ib_num,14))
   buoy_props = 0.0
   allocate(melted(ib_num))
@@ -141,6 +150,7 @@ type(t_mesh), intent(in), target :: mesh
   grounded = .false.
   allocate(scaling(ib_num))
   scaling = 1
+
 end subroutine allocate_icb
 
 ! Corners and cavity rejection of every halo element (eDim and eXDim), filled
@@ -165,7 +175,8 @@ type(t_mesh), intent(in), target :: mesh
         aux(n, 2*i)   = mesh%coord_nod2D(2, elnodes(i))
      end do
      if (use_cavity) then
-        if (all((mesh%cavity_depth(elnodes)/=0.0) .or. (mesh%bc_index_nod2D(elnodes)==0.0))) aux(n, 7) = 1.0_WP
+        ! same shelf test as find_new_iceberg_elem (ulevels, not cavity_depth)
+        if (all((mesh%ulevels_nod2D(elnodes) > 1) .or. (mesh%bc_index_nod2D(elnodes)==0.0))) aux(n, 7) = 1.0_WP
      end if
   end do
   do k = 1, 7

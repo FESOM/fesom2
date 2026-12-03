@@ -18,6 +18,14 @@ implicit none
 
  contains
 
+! first ocean level of node n: 1, or ulevels_nod2D under an ice shelf
+integer function first_wet_level(mesh, n)
+ type(t_mesh), intent(in) :: mesh
+ integer,      intent(in) :: n
+ first_wet_level = 1
+ if (use_cavity .AND. mesh%ulevels_nod2D(n) > 1) first_wet_level = mesh%ulevels_nod2D(n)
+end function first_wet_level
+
 !==============================================================================
 ! calculates basically the new iceberg velocity; if melting is enabled, the
 ! iceberg dimensions are adjusted as well.
@@ -35,6 +43,7 @@ subroutine iceberg_dyn(mesh, partit, ice, dynamics, ib, new_u_ib, new_v_ib, u_ib
  use g_forcing_arrays 	!for u_wind, v_wind or u_wind_ib, v_wind_ib respectively
  use o_arrays, only: Tsurf_ib, Ssurf_ib
  use o_param		!for dt
+ use g_config, only: lverbose_icb
 
  integer                :: ib_n_lvls, m
  integer, intent(IN) 	:: ib !current iceberg's index
@@ -70,6 +79,7 @@ subroutine iceberg_dyn(mesh, partit, ice, dynamics, ib, new_u_ib, new_v_ib, u_ib
  real, dimension(2,2) 	:: SI_matrix
  real, dimension(2)	:: SI_velo
  real 			:: u_ib_tmp, v_ib_tmp, normold, normnew, abs_omib, abs_omib_skin, ocean_drag
+ real 			:: air_ice_drag, speed_ib
  integer 		:: iter_ib, n, n2
  real          		:: M_b, M_v, M_e, M_bv, sst_ib, sss_ib ! meltrates (basal, lateral, erosion, lateral 'basal'), temp. & salinity
  real			:: T_ave_ib, S_ave_ib, T_keel_ib, S_keel_ib
@@ -143,7 +153,7 @@ arr_S_ave_ib = 0.0
  P_ib = 20000. * hi_ib * exp(-20.*(1-conci_ib))
  
  call compute_areas(Ao, Aa, Ai, Ad, depth_ib, &
-                    height_ib, length_ib, width_ib, hi_ib)
+                    height_ib, length_ib, width_ib, hi_ib/max(conci_ib,0.01)) ! floe thickness
 
  coriolis => mesh%coriolis(:)
  fcoriolis = coriolis(iceberg_elem) * coriolis_scale(ib)
@@ -179,6 +189,10 @@ arr_S_ave_ib = 0.0
   new_u_ib = u_ib + au_ib * dt_ib
   new_v_ib = v_ib + av_ib * dt_ib
 
+ ! air and sea-ice drag damping, treated implicitly like ocean drag
+ air_ice_drag = (0.5*Ca*rho_air*Aa + rho_air*Cda_skin*Ad) * sqrt((ua_ib-u_ib)**2 + (va_ib-v_ib)**2) / mass_ib
+ if (conci_ib > 0.15) air_ice_drag = air_ice_drag + 0.5*Ci*rho_ice*Ai * sqrt((ui_ib-u_ib)**2 + (vi_ib-v_ib)**2) / mass_ib
+
  if (l_semiimplicit) then !a matrix multiplication is to be performed
   			  !for semiimpl. coriolis term and implicit
 			  !water drag
@@ -190,7 +204,7 @@ arr_S_ave_ib = 0.0
   	           * abs_omib_skin)/mass_ib
    
   
-   SI_matrix(1,1) = 1. + dt_ib*ocean_drag
+   SI_matrix(1,1) = 1. + dt_ib*(ocean_drag + air_ice_drag)
    SI_matrix(1,2) = dt_ib*fcoriolis*semiimplicit_coeff
    SI_matrix(2,1) =-SI_matrix(1,2)
    SI_matrix(2,2) = SI_matrix(1,1)
@@ -214,7 +228,7 @@ arr_S_ave_ib = 0.0
    ocean_drag = (0.5 * Co * rho_h2o * Ao * abs_omib + rho_h2o * Cdo_skin * Ad  &
   	           * abs_omib_skin)/mass_ib  
    		   
-   SI_matrix(1,1) = 1. + dt_ib*ocean_drag
+   SI_matrix(1,1) = 1. + dt_ib*(ocean_drag + air_ice_drag)
    SI_matrix(1,2) = 0.0
    SI_matrix(2,1) = 0.0
    SI_matrix(2,2) = SI_matrix(1,1)
@@ -235,6 +249,13 @@ arr_S_ave_ib = 0.0
       
  new_u_ib = (1-frozen_in) * new_u_ib + frozen_in * ui_ib
  new_v_ib = (1-frozen_in) * new_v_ib + frozen_in * vi_ib
+
+ speed_ib = sqrt(new_u_ib**2 + new_v_ib**2)
+ if (speed_ib > maxspeed_icb) then
+   if (lverbose_icb) write(*,*) ' * iceberg ', ib, ' speed capped from ', speed_ib, ' m/s'
+   new_u_ib = new_u_ib * maxspeed_icb/speed_ib
+   new_v_ib = new_v_ib * maxspeed_icb/speed_ib
+ end if
  
 end subroutine iceberg_dyn
 
@@ -370,7 +391,7 @@ type(t_dyn)   , intent(inout), target :: dynamics
  abs_imib = sqrt( (ui_ib - u_ib)**2 + (vi_ib - v_ib)**2 )  
  abs_omib_skin = sqrt( (uo_skin_ib - u_ib)**2 + (vo_skin_ib - v_ib)**2 )
  
- ! u-components
+ ! u-components (air/ice drag: damping part -k*u_ib is implicit in iceberg_dyn)
  ocean_drag_u     = (0.5 * Co * rho_h2o * Ao  &
                    * abs_omib * uo_ib)/mass_ib	!calculate part of it implicitly
 
@@ -378,12 +399,12 @@ type(t_dyn)   , intent(inout), target :: dynamics
   	           * abs_omib_skin * uo_skin_ib)/mass_ib !calculate part of it implicitly
 		       
  air_drag_u       = (0.5 * Ca * rho_air * Aa  &
-	           * abs_amib * (ua_ib - u_ib))/mass_ib
+	           * abs_amib * ua_ib)/mass_ib
  air_skin_u       = (rho_air * Cda_skin * Ad   &
-  	           * abs_amib * (ua_ib - u_ib))/mass_ib 
+  	           * abs_amib * ua_ib)/mass_ib 
 	     
  ice_drag_u       = (0.5 * Ci * rho_ice * Ai  &
-	           * abs_imib * (ui_ib - u_ib))/mass_ib
+	           * abs_imib * ui_ib)/mass_ib
 		   
  if(l_wave(ib)) then
    wave_radiation_u = 1./4. * rho_h2o * g * length_ib &
@@ -414,12 +435,12 @@ type(t_dyn)   , intent(inout), target :: dynamics
  
 	     
  air_drag_v       = (0.5 * Ca * rho_air * Aa  &
-	           * abs_amib * (va_ib - v_ib))/mass_ib
+	           * abs_amib * va_ib)/mass_ib
  air_skin_v       = (rho_air * Cda_skin * Ad   &
-  	           * abs_amib * (va_ib - v_ib))/mass_ib 
+  	           * abs_amib * va_ib)/mass_ib 
 	     
  ice_drag_v       = (0.5 * Ci * rho_ice * Ai  &
-	           * abs_imib * (vi_ib - v_ib))/mass_ib
+	           * abs_imib * vi_ib)/mass_ib
  
  if(l_wave(ib)) then	       
    wave_radiation_v = 1./4. * rho_h2o * g * length_ib &
@@ -648,12 +669,9 @@ subroutine iceberg_levelwise_andkeel(mesh, partit, dynamics, uo_dz,vo_dz, uo_kee
   REAL, dimension(:,:,:), pointer :: UV_ib
 
   real           :: lev_up, lev_low
-  integer        :: m, k, n2, max_node_level_count, safe_lev
+  integer        :: m, k, n2, max_node_level_count, safe_lev, k_top, kf, kl
   ! depth over which is integrated (layer and sum)
   real           :: dz, ufkeel1, ufkeel2, Temkeel, Salkeel
-  ! .true. on the first WET level of the column: k==1 in the open ocean,
-  ! k==ulevels_nod2d(n2) beneath an ice shelf cavity.
-  logical        :: at_top
 
 type(t_mesh), intent(in) , target :: mesh
 type(t_dyn), intent(in) , target :: dynamics
@@ -691,28 +709,19 @@ type(t_partit), intent(inout), target :: partit
   nodeloop: do m=1, 3
    !for each 2D node of the iceberg element..
    n2=mesh%elem2D_nodes(m,iceberg_elem)
+   k_top = first_wet_level(mesh, n2)
 
    ! LOOP over mid-levels: Z_3d_n_ib(k) gives depth where UV_ib(k) lives
    innerloop: do k=1, mesh%nlevels_nod2d(n2)
     ! Skip levels inside the ice shelf for cavity nodes.  Tclim_ib/UV_ib at
     ! k < ulevels_nod2d are never updated by the tracer solver; they hold stale
     ! initial values (frozen at model start) that drive extreme spurious melt.
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
+    if (use_cavity .AND. mesh%ulevels_nod2D(n2) > 1 &
         .AND. k < mesh%ulevels_nod2d(n2)) cycle
 
-    ! First wet level of this column.  Must be evaluated HERE, inside the k
-    ! loop: n2 and k only have values from this point on.
-    at_top = (k == 1)
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0) &
-        at_top = (k == mesh%ulevels_nod2d(n2))
-
-    ! NOTE: k==1 here, deliberately not at_top.  The cavity top level is
-    ! handled by the else-if below, which sets lev_up to the shelf base;
-    ! at_top would set it to 0.0 (the sea surface) and leave that branch
-    ! unreachable.
     if( k==1 ) then
         lev_up = 0.0
-    else if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
+    else if (use_cavity .AND. mesh%ulevels_nod2D(n2) > 1 &
              .AND. k == mesh%ulevels_nod2d(n2)) then
         ! First valid ocean level for this cavity node: the top boundary is the
         ! ice shelf base, i.e. zbar_3d_n(ulevels_nod2d, n2) = zbar_n_srf(n2).
@@ -734,8 +743,8 @@ type(t_partit), intent(inout), target :: partit
     dz = abs( lev_low - lev_up )
 
     ! Cavity check: use zbar_3d_n for geometric comparison
-    if (use_cavity .AND. mesh%cavity_depth(mesh%elem2D_nodes(m,iceberg_elem)) /= 0.0 &
-        .AND. abs(depth_ib) < abs(mesh%zbar_3d_n(k, n2))) then
+    if (use_cavity .AND. mesh%ulevels_nod2D(mesh%elem2D_nodes(m,iceberg_elem)) > 1 &
+        .AND. k == k_top .AND. abs(depth_ib) < abs(mesh%zbar_3d_n(k, n2))) then
       ! Iceberg draft is above the ocean surface at this cavity node.
       ! Clamp to shallowest valid ocean level (ulevels_nod2d) to avoid
       ! reading ice-shelf level T/S which are never initialised by the
@@ -753,10 +762,8 @@ type(t_partit), intent(inout), target :: partit
 
     ! Keel layer: mid-level k is at or below the iceberg draft
     else if( abs(lev_low)>=abs(depth_ib) ) then
-      if( at_top ) then
-        ! Draft within the first wet half-layer: use that level's value.
-        ! Level k is the surface in the open ocean, the shelf base under a
-        ! cavity; there is no level above it to interpolate from.
+      if( k==k_top ) then
+        ! Draft within first half-layer: use first mid-level value
         ufkeel1 = UV_ib(1,k,n2)
         ufkeel2 = UV_ib(2,k,n2)
         Temkeel = Tclim_ib(k,n2)
@@ -815,6 +822,17 @@ type(t_partit), intent(inout), target :: partit
     end if
 
    end do innerloop
+
+   ! fill levels this node does not cover (still 0, valid ones have S > 0) with
+   ! its nearest valid value, so FEM_3eval does not interpolate towards zero
+   kf = findloc(S_dz(m,:) > 0.0, .true., dim=1)
+   kl = findloc(S_dz(m,:) > 0.0, .true., dim=1, back=.true.)
+   if (kf > 0) then
+     uo_dz(m,:kf-1) = uo_dz(m,kf); uo_dz(m,kl+1:) = uo_dz(m,kl)
+     vo_dz(m,:kf-1) = vo_dz(m,kf); vo_dz(m,kl+1:) = vo_dz(m,kl)
+     T_dz(m,:kf-1)  = T_dz(m,kf);  T_dz(m,kl+1:)  = T_dz(m,kl)
+     S_dz(m,:kf-1)  = S_dz(m,kf);  S_dz(m,kl+1:)  = S_dz(m,kl)
+   end if
  end do nodeloop !loop over all nodes of iceberg element
  
  do m=1,3
@@ -883,10 +901,8 @@ subroutine iceberg_average_andkeel(mesh, partit, dynamics, uo_dz,vo_dz, uo_keel,
   real           :: lev_up, lev_low
   integer        :: m, k, n2, safe_lev
   ! depth over which is integrated (layer and sum)
-  real           :: dz, ufkeel1, ufkeel2, Temkeel, Salkeel
-  ! .true. on the first WET level of the column: k==1 in the open ocean,
-  ! k==ulevels_nod2d(n2) beneath an ice shelf cavity.
-  logical        :: at_top
+  real           :: dz, ufkeel1, ufkeel2, Temkeel, Salkeel, zsum
+  integer        :: k_top
 
 type(t_mesh), intent(in) , target :: mesh
 type(t_dyn), intent(in) , target :: dynamics
@@ -898,6 +914,8 @@ type(t_partit), intent(inout), target :: partit
   nodeloop: do m=1, 3
    !for each 2D node of the iceberg element..
    n2=mesh%elem2D_nodes(m,iceberg_elem)
+   k_top = first_wet_level(mesh, n2)
+   zsum = 0.0
 
    uo_dz(m)=0.0
    vo_dz(m)=0.0
@@ -913,22 +931,12 @@ type(t_partit), intent(inout), target :: partit
     ! Skip levels inside the ice shelf for cavity nodes.  Tclim_ib/UV_ib at
     ! k < ulevels_nod2d are never updated by the tracer solver; they hold stale
     ! initial values (frozen at model start) that drive extreme spurious melt.
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
+    if (use_cavity .AND. mesh%ulevels_nod2D(n2) > 1 &
         .AND. k < mesh%ulevels_nod2d(n2)) cycle
 
-    ! First wet level of this column.  Must be evaluated HERE, inside the k
-    ! loop: n2 and k only have values from this point on.
-    at_top = (k == 1)
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0) &
-        at_top = (k == mesh%ulevels_nod2d(n2))
-
-    ! NOTE: k==1 here, deliberately not at_top.  The cavity top level is
-    ! handled by the else-if below, which sets lev_up to the shelf base;
-    ! at_top would set it to 0.0 (the sea surface) and leave that branch
-    ! unreachable.
     if( k==1 ) then
         lev_up = 0.0
-    else if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
+    else if (use_cavity .AND. mesh%ulevels_nod2D(n2) > 1 &
              .AND. k == mesh%ulevels_nod2d(n2)) then
         ! First valid ocean level for this cavity node: the top boundary is the
         ! ice shelf base, i.e. zbar_3d_n(ulevels_nod2d, n2) = zbar_n_srf(n2).
@@ -950,8 +958,12 @@ type(t_partit), intent(inout), target :: partit
     dz = abs( lev_low - lev_up )
 
     ! Cavity check: use zbar_3d_n for geometric comparison
-    if (use_cavity .AND. mesh%cavity_depth(mesh%elem2D_nodes(m,iceberg_elem)) /= 0.0 &
-        .AND. abs(depth_ib) < abs(mesh%zbar_3d_n(k, n2))) then
+    if (use_cavity .AND. mesh%ulevels_nod2D(mesh%elem2D_nodes(m,iceberg_elem)) > 1 &
+        .AND. k == k_top .AND. abs(depth_ib) < abs(mesh%zbar_3d_n(k, n2))) then
+      ! Iceberg draft is above the ocean surface at this cavity node.
+      ! Clamp to shallowest valid ocean level (ulevels_nod2d) to avoid
+      ! reading ice-shelf level T/S which are never initialised by the
+      ! tracer solver and may be garbage / NaN.
       safe_lev = max(k-1, mesh%ulevels_nod2d(n2))
       uo_dz(m)=UV_ib(1,safe_lev,n2)*abs(depth_ib)
       vo_dz(m)=UV_ib(2,safe_lev,n2)*abs(depth_ib)
@@ -961,16 +973,16 @@ type(t_partit), intent(inout), target :: partit
       S_dz(m)=Sclim_ib(safe_lev,n2)*abs(depth_ib)
       T_keel(m)=Tclim_ib(safe_lev,n2)
       S_keel(m)=Sclim_ib(safe_lev,n2)
+      zsum = abs(depth_ib)
       exit innerloop
 
     ! Keel layer: mid-level k is at or below the iceberg draft
     else if( abs(lev_low)>=abs(depth_ib) ) then
       dz = abs( lev_up - depth_ib )
+      zsum = zsum + dz
 
-      if( at_top ) then
-        ! Draft within the first wet half-layer: piecewise constant.  Level k
-        ! is the surface in the open ocean, the shelf base under a cavity;
-        ! there is no level above it to interpolate from.
+      if( k==k_top ) then
+        ! Draft within first half-layer: piecewise constant
         ufkeel1 = UV_ib(1,k,n2)
         ufkeel2 = UV_ib(2,k,n2)
         Temkeel = Tclim_ib(k,n2)
@@ -1011,9 +1023,9 @@ type(t_partit), intent(inout), target :: partit
 
     ! Regular layer: iceberg extends deeper
     else
-      if( at_top ) then
-        ! First wet half-layer (surface, or shelf base, to the first
-        ! mid-level): piecewise constant, no level above to interpolate from.
+      zsum = zsum + dz
+      if( k==k_top ) then
+        ! First half-layer (surface to first mid-level): piecewise constant
         uo_dz(m)=uo_dz(m)+ UV_ib(1,k,n2)*dz
         vo_dz(m)=vo_dz(m)+ UV_ib(2,k,n2)*dz
         T_dz(m)=T_dz(m)+ Tclim_ib(k,n2)*dz
@@ -1048,11 +1060,11 @@ type(t_partit), intent(inout), target :: partit
    end do innerloop
 
    ! divide by depth over which was integrated
-   if (abs(depth_ib) > 0.0) then
-     uo_dz(m)=uo_dz(m)/abs(depth_ib)
-     vo_dz(m)=vo_dz(m)/abs(depth_ib)
-     T_dz(m)=T_dz(m)/abs(depth_ib)
-     S_dz(m)=S_dz(m)/abs(depth_ib)
+   if (zsum > 0.0) then
+     uo_dz(m)=uo_dz(m)/zsum
+     vo_dz(m)=vo_dz(m)/zsum
+     T_dz(m)=T_dz(m)/zsum
+     S_dz(m)=S_dz(m)/zsum
    end if
 
  end do nodeloop !loop over all nodes of iceberg element
@@ -1102,14 +1114,12 @@ subroutine iceberg_avvelo(mesh, partit, dynamics, uo_dz,vo_dz,depth_ib,iceberg_e
   INTEGER, OPTIONAL,  INTENT(IN)  :: ib
 
   real           :: lev_up, lev_low  
-  integer        :: m, k, n2, n_up, n_low, safe_lev
+  integer        :: m, k, n2, n_up, n_low
   ! depth over which is integrated (layer and sum)
-  real           :: dz, ufkeel1, ufkeel2
+  real           :: dz, ufkeel1, ufkeel2, zsum
+  integer        :: k_top
   ! variables for velocity correction
   real           :: delta_depth, u_bottom_x, u_bottom_y
-  ! .true. on the first WET level of the column: k==1 in the open ocean,
-  ! k==ulevels_nod2d(n2) beneath an ice shelf cavity.
-  logical        :: at_top
 
 type(t_mesh), intent(in) , target :: mesh
 type(t_dyn), intent(in) , target :: dynamics
@@ -1117,7 +1127,6 @@ type(t_partit), intent(inout), target :: partit
 
   UV_IB     => dynamics%uv_ib(:,:,:)
   ! loop over all nodes of the iceberg element
-
   do m=1, 3
    !for each 2D node of the iceberg element..
    n2=mesh%elem2D_nodes(m,iceberg_elem)
@@ -1126,29 +1135,21 @@ type(t_partit), intent(inout), target :: partit
 
    ! ..consider all neighboring pairs (n_up,n_low) of 3D nodes
    ! below n2..
-   do k=1, mesh%nl+1
+   k_top = first_wet_level(mesh, n2)
+   zsum = 0.0
+   do k=1, mesh%nlevels_nod2D(n2)-1   ! Z_3d_n_ib has only nl-1 levels
     !bugfix 2026-08-17: mirror the cavity handling already present in
     !iceberg_average_andkeel above. Levels inside the ice shelf are never
     !updated by the tracer solver and the first wet level's upper boundary
     !is the shelf base, not z=0. iceberg_avvelo was overlooked when that
     !fix was made, so iceberg placement integrated through shelf layers.
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
+    if (use_cavity .AND. mesh%ulevels_nod2D(n2) > 1 &
         .AND. k < mesh%ulevels_nod2d(n2)) cycle
 
-    ! First wet level of this column.  Must be evaluated HERE, inside the k
-    ! loop: n2 and k only have values from this point on.
-    at_top = (k == 1)
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0) &
-        at_top = (k == mesh%ulevels_nod2d(n2))
-
 ! kh 18.03.21 use zbar_3d_n_ib buffered values here
-    ! NOTE: k==1 here, deliberately not at_top.  The cavity top level is
-    ! handled by the else-if below, which sets lev_up to the shelf base;
-    ! at_top would set it to 0.0 (the sea surface) and leave that branch
-    ! unreachable.
     if( k==1 ) then
         lev_up = 0.0
-    else if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
+    else if (use_cavity .AND. mesh%ulevels_nod2D(n2) > 1 &
              .AND. k == mesh%ulevels_nod2d(n2)) then
         lev_up = mesh%zbar_3d_n(k, n2)
     else
@@ -1160,20 +1161,13 @@ type(t_partit), intent(inout), target :: partit
         exit
     end if
     dz = abs( lev_low - lev_up )
-    if (use_cavity .AND. mesh%cavity_depth(n2) /= 0.0 &
-        .AND. abs(depth_ib) < abs(mesh%zbar_3d_n(k, n2))) then
-      safe_lev = max(k-1, mesh%ulevels_nod2d(n2))
-      uo_dz(m) = UV_ib(1,safe_lev,n2)*abs(depth_ib)
-      vo_dz(m) = UV_ib(2,safe_lev,n2)*abs(depth_ib)
-      exit
-    end if
-
+	
     ! if the lowest z coord is below the iceberg draft, exit
     if ( abs(lev_low)>= abs(depth_ib)) then
   
       dz = abs( lev_up - depth_ib )
-
-      if( at_top ) then
+      zsum = zsum + dz
+      if( k==k_top ) then
           ufkeel1 = UV_ib(1,k,n2)
           ufkeel2 = UV_ib(2,k,n2)
           uo_dz(m)= ufkeel1*dz 
@@ -1188,7 +1182,8 @@ type(t_partit), intent(inout), target :: partit
       exit
 	 
     else	
-      if( at_top ) then
+      zsum = zsum + dz
+      if( k==k_top ) then
         uo_dz(m)=uo_dz(m)+ UV_ib(1,k,n2)*dz
         vo_dz(m)=vo_dz(m)+ UV_ib(2,k,n2)*dz
         cycle
@@ -1201,9 +1196,9 @@ type(t_partit), intent(inout), target :: partit
    end do
  
    ! divide by depth over which was integrated
-   if (abs(depth_ib) > 0.0) then
-     uo_dz(m)=uo_dz(m)/abs(depth_ib)
-     vo_dz(m)=vo_dz(m)/abs(depth_ib)
+   if (zsum > 0.0) then
+     uo_dz(m)=uo_dz(m)/zsum
+     vo_dz(m)=vo_dz(m)/zsum
    else
      uo_dz(m)=0.0
      vo_dz(m)=0.0
@@ -1218,12 +1213,6 @@ type(t_partit), intent(inout), target :: partit
    real, intent(IN) :: x0,f0,x1,f1,x
    real :: frac
    
-   ! Guard against near-zero denominator (thin ALE layer).
-   ! An exact-zero check is insufficient; 0*Inf = NaN when x≈x0 too.
-   if (abs(x1-x0) < 1.0e-6) then
-     interpol1D = 0.5*(f0+f1)
-     return
-   end if
    frac = (f1 - f0)/(x1 - x0)
    interpol1D = f0 + frac * (x - x0)
   	
