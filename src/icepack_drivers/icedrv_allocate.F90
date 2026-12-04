@@ -7,14 +7,14 @@
 
   submodule (icedrv_main) allocate_icepack 
 
-      use icepack_intfc,    only: icepack_max_nbtrcr, icepack_max_algae, icepack_max_aero
-      use icepack_intfc,    only: icepack_nmodal1, icepack_nmodal2
-      use icepack_intfc,    only: icepack_nspint
-      use icepack_intfc,    only: icepack_warnings_flush, icepack_warnings_aborted
-      use icepack_intfc,    only: icepack_max_aero, icepack_max_nbtrcr, &
-          icepack_max_algae, icepack_max_doc, icepack_max_don, icepack_max_dic, icepack_max_fe, &
-          icepack_query_tracer_indices, icepack_query_tracer_flags, icepack_query_parameters,   &
-          icepack_query_tracer_sizes
+      use icepack_intfc, only: &
+       icepack_max_nbtrcr, icepack_max_algae, icepack_max_iso, icepack_max_aero,       &
+       icepack_nmodal1, icepack_nmodal2, icepack_warnings_flush,                       &
+       icepack_warnings_aborted, icepack_max_aero, icepack_max_nbtrcr,                 &
+       icepack_max_algae, icepack_max_doc, icepack_max_don, icepack_max_dic,           &
+       icepack_max_fe, icepack_query_tracer_indices, icepack_query_tracer_flags,       &
+       icepack_query_parameters, icepack_query_tracer_sizes, icepack_nspint_3bd,       &
+       icepack_nspint_5bd
       use icedrv_system,    only: icedrv_system_abort
 
       contains
@@ -59,7 +59,7 @@
          vicen_init(nx,ncat) , & ! initial ice volume (m), for linear ITD
          vsnon_init(nx,ncat) , & ! initial snow volume (m), for aerosol
          trcr      (nx,max_ntrcr) , & ! ice tracers: 1: surface temperature of ice/snow (C)
-         trcrn     (nx,max_ntrcr,ncat) , & ! tracers: 1: surface temperature of ice/snow (C)
+         trcrn     (nx,max_ntrcr,ncat) , & ! ice tracers per class: 1: surface temperature of ice/snow (C)
          stat=ierr)
 
       if (ierr/=0) write(ice_stderr,*) 'Memory issue in task ', mype
@@ -154,9 +154,13 @@
          sstdat(nx)  , & ! sea surface temperature (C) saved for restoring
          frzmlt(nx)  , & ! freezing/melting potential (W/m^2)
          frzmlt_init(nx), & ! frzmlt used in current time step (W/m^2)
-         Tf(nx)      , & ! freezing temperature (C)
+         Tf(nx)      , & ! sea surface freezing temperature (C)
          qdp(nx)     , & ! deep ocean heat flux (W/m^2), negative upward
          hmix(nx)    , & ! mixed layer depth (m)
+         ! water isotopes
+         HDO_ocn(nx),    & ! seawater concentration of HDO (kg/kg)
+         H2_16O_ocn(nx), & ! seawater concentration of H2_16O (kg/kg)
+         H2_18O_ocn(nx), & ! seawater concentration of H2_18O (kg/kg)  
          fsens(nx)   , & ! sensible heat flux (W/m^2)
          flat(nx)    , & ! latent heat flux   (W/m^2)
          fswabs(nx)  , & ! shortwave flux absorbed in ice and ocean (W/m^2)
@@ -176,10 +180,26 @@
          alidr_ai(nx), & ! near-ir, direct   (fraction)
          alvdf_ai(nx), & ! visible, diffuse  (fraction)
          alidf_ai(nx), & ! near-ir, diffuse  (fraction)
-         albice(nx)    , & ! bare ice albedo
-         albsno(nx)    , & ! snow albedo
-         albpnd(nx)    , & ! melt pond albedo
+         albocn2D(nx), & ! zenith angle dependent open water albedo
+         albice(nx),   & ! bare ice albedo
+         albsno(nx),   & ! snow albedo
+         albpnd(nx),   & ! melt pond albedo
          apeff_ai(nx)  , & ! effective pond area used for radiation calculation
+         ! DIM nx,ncat; General pond diagnostic variables per ice category
+         dpnd_flushn(nx,ncat),    & ! category pond flushing rate due to ice permeability                                          
+         dpnd_exponn(nx,ncat),    & ! category exponential pond drainage rate                                                      
+         dpnd_freebdn(nx,ncat),   & ! category pond drainage rate due to freeboard constraint                                      
+         dpnd_initialn(nx,ncat),  & ! category runoff rate due to rfrac (m/step)                                                   
+         dpnd_dlidn(nx,ncat),     & ! category pond loss/gain due to ice lid (m/step)                                              
+         ! DIM nx: General pond diagnostic variables                                                    
+         dpnd_flush(nx),          & ! pond flushing rate due to ice permeability (m/step)                                          
+         dpnd_expon(nx),          & ! exponential pond drainage rate (m/step)                                                      
+         dpnd_freebd(nx),         & ! pond drainage rate due to freeboard constraint (m/step)                                      
+         dpnd_initial(nx),        & ! runoff rate due to rfrac (m/step)                                                            
+         dpnd_dlid(nx),           & ! pond loss/gain (+/-) to ice lid freezing/melting (m/step)                                    
+         dpnd_melt(nx),           & ! pond 'drainage' due to ice melting (m/step)                                                  
+         dpnd_ridge(nx),          & ! pond drainage due to ridging (m/step)
+         ! DIM nx: Flux variables
          snowfrac(nx)  , & ! snow fraction used in radiation
          alvdr_init(nx), & ! visible, direct   (fraction)
          alidr_init(nx), & ! near-ir, direct   (fraction)
@@ -191,14 +211,19 @@
          fsalt(nx)     , & ! salt flux to ocean (kg/m^2/s)
          fhocn(nx)     , & ! net heat flux to ocean (W/m^2)
          fhocn_tot(nx) , & ! total net heat flux to ocean (W/m^2)
+         fsloss(nx)    , & ! snow loss to ocean due to wind redistribution (kg/m^2 s)
          fswthru(nx)   , & ! shortwave penetrating to ocean (W/m^2)
-         fswfac(nx)    , & ! for history
-         scale_factor(nx), &  ! scaling factor for shortwave components
-         meltsn(nx,ncat) , & ! snow melt in category n (m)
-         melttn(nx,ncat) , & ! top melt in category n (m)
-         meltbn(nx,ncat) , & ! bottom melt in category n (m)
-         congeln(nx,ncat), & ! congelation ice formation in category n (m)
-         snoicen(nx,ncat), & ! snow-ice formation in category n (m)
+         fswthru_vdr(nx),    & ! vis dir shortwave penetrating to ocean (W/m^2)
+         fswthru_vdf(nx),    & ! vis dif shortwave penetrating to ocean (W/m^2)
+	      fswthru_idr(nx),    & ! nir dir shortwave penetrating to ocean (W/m^2)
+         fswthru_idf(nx),    & ! nir dif shortwave penetrating to ocean (W/m^2)   
+         fswfac(nx),         & ! for history
+         scale_factor(nx),   & ! scaling factor for shortwave components
+         meltsn(nx,ncat),    & ! snow melt in category n (m)
+         melttn(nx,ncat),    & ! top melt in category n (m)
+         meltbn(nx,ncat),    & ! bottom melt in category n (m)
+         congeln(nx,ncat),   & ! congelation ice formation in category n (m)
+         snoicen(nx,ncat),   & ! snow-ice formation in category n (m)
          keffn_top(nx,ncat), & ! effective thermal conductivity of the top ice layer
                                ! on categories (W/m^2/K)
          strairx_ocn(nx) , & ! stress on ocean by air, x-direction
@@ -207,10 +232,6 @@
          flat_ocn(nx)    , & ! latent heat flux   (W/m^2)
          flwout_ocn(nx)  , & ! outgoing longwave radiation (W/m^2)
          evap_ocn(nx)    , & ! evaporative water flux (kg/m^2/s)
-         alvdr_ocn(nx)   , & ! visible, direct   (fraction)
-         alidr_ocn(nx)   , & ! near-ir, direct   (fraction)
-         alvdf_ocn(nx)   , & ! visible, diffuse  (fraction)
-         alidf_ocn(nx)   , & ! near-ir, diffuse  (fraction)
          Tref_ocn(nx)    , & ! 2m atm reference temperature (K)
          Qref_ocn(nx)    , & ! 2m atm reference spec humidity (kg/kg)
          fsurf(nx) , & ! net surface heat flux (excluding fcondtop)(W/m^2)
@@ -243,7 +264,9 @@
          fhocn_ai(nx),   & ! net heat flux to ocean (W/m^2)
          fswthru_ai(nx), &  ! shortwave penetrating to ocean (W/m^2)
          rside(nx)     , & ! fraction of ice that melts laterally
+         rsiden(nx,ncat),     & ! fraction of ice that melts laterally
          fside(nx)     , & ! lateral heat flux (W/m^2)
+         wlat(nx),            & ! lateral melt rate (m/s)
          fsw(nx)       , & ! incoming shortwave radiation (W/m^2)
          cos_zen(nx)   , & ! cosine solar zenith angle, < 0 for sun below horizon
          rdg_conv(nx)  , & ! convergence term for ridging on nodes (1/s)
@@ -252,6 +275,10 @@
          rdg_shear_elem(nx_elem), & ! shear term for ridging on elements (1/s)
          salinz(nx,nilyr+1)  , & ! initial salinity  profile (ppt)
          Tmltz(nx,nilyr+1)   , & ! initial melting temperature (C)
+         rsnwavg(nx,nslyr),   & ! average snow grain radius per layer
+         rhosavg(nx,nslyr),   & ! average compacted snow density
+         smicetot(nx,nslyr),  & ! total volume of ice in snow
+         smliqtot(nx,nslyr),  & ! total volume of liquid in snow
          stat=ierr)
 
       if (ierr/=0) write(ice_stderr,*) 'Memory issue in task ', mype
@@ -275,6 +302,10 @@
       allocate( &
          faero_atm(nx,icepack_max_aero)       , &
          flux_bio_atm(nx,icepack_max_nbtrcr)  , & ! all bio fluxes to ice from atmosphere
+         fiso_atm(nx,icepack_max_iso),          & ! isotope deposition rate (kg/m^2 s)
+         fiso_evap(nx,icepack_max_iso),         & ! isotope evaporation rate (kg/m^2 s)         
+         Qa_iso(nx,icepack_max_iso),            & ! isotope specific humidity (kg/kg)
+         Qref_iso(nx,icepack_max_iso),          & ! 2m atm reference isotope spec humidity (kg/kg)      
          faero_ocn(nx,icepack_max_aero)       , & ! aerosol flux to ocean  (kg/m^2/s)
          flux_bio(nx,icepack_max_nbtrcr)      , & ! all bio fluxes to ocean
          flux_bio_ai(nx,icepack_max_nbtrcr)   , & ! all bio fluxes to ocean, averaged over grid cell
@@ -342,6 +373,7 @@
          dkeel(nx),         & ! distance between keels
          lfloe(nx),         & ! floe length
          dfloe(nx),         & ! distance between floes
+         meltsliq(nx),      & ! snow melt mass (kg/m^2/step-->kg/m^2/day)
          Cdn_atm_skin(nx),  & ! neutral skin drag coefficient
          Cdn_atm_floe(nx),  & ! neutral floe edge drag coefficient
          Cdn_atm_pond(nx),  & ! neutral pond edge drag coefficient
@@ -363,19 +395,31 @@
          albpndn(nx,ncat)    , & ! pond
          apeffn(nx,ncat)     , & ! effective pond area used for radiation calculation
          snowfracn(nx,ncat)  , & ! Category snow fraction used in radiation
-         Iswabsn(nx,nilyr,ncat)      , & ! SW radiation absorbed in ice layers (W m-2)
-         Sswabsn(nx,nslyr,ncat)      , & ! SW radiation absorbed in snow layers (W m-2)
-         fswsfcn(nx,ncat)            , & ! SW absorbed at ice/snow surface (W m-2)
-         fswthrun(nx,ncat)           , & ! SW through ice to ocean            (W/m^2)
-         fswintn(nx,ncat)            , & ! SW absorbed in ice interior, below surface (W m-2)
-         fswpenln(nx,nilyr+1,ncat)   , &  ! visible SW entering ice layers (W m-2)
-         kaer_tab(icepack_nspint,icepack_max_aero)   , & ! aerosol mass extinction cross section (m2/kg)
-         waer_tab(icepack_nspint,icepack_max_aero)   , & ! aerosol single scatter albedo (fraction)
-         gaer_tab(icepack_nspint,icepack_max_aero)   , & ! aerosol asymmetry parameter (cos(theta))
-         kaer_bc_tab(icepack_nspint,icepack_nmodal1) , & ! BC mass extinction cross section (m2/kg)
-         waer_bc_tab(icepack_nspint,icepack_nmodal1) , & ! BC single scatter albedo (fraction)
-         gaer_bc_tab(icepack_nspint,icepack_nmodal1) , & ! BC aerosol asymmetry parameter (cos(theta))
-         bcenh(icepack_nspint,icepack_nmodal1,icepack_nmodal2)    , &  ! BC absorption enhancement factor
+         fswsfcn(nx,ncat)    , & ! SW absorbed at ice/snow surface (W m-2)
+         fswthrun(nx,ncat)   , & ! SW through ice to ocean            (W/m^2)
+         fswthrun_vdr(nx,ncat),    & ! vis dir SW through ice to ocean (W/m^2)
+         fswthrun_vdf(nx,ncat),    & ! vis dif SW through ice to ocean (W/m^2)
+         fswthrun_idr(nx,ncat),    & ! nir dir SW through ice to ocean (W/m^2)
+         fswthrun_idf(nx,ncat),    & ! nir dif SW through ice to ocean (W/m^2)
+         fswintn(nx,ncat),         & ! SW absorbed in ice interior, below surface (W m-2)
+         Iswabsn(nx,nilyr,ncat),   & ! SW radiation absorbed in ice layers (W m-2)
+         Sswabsn(nx,nslyr,ncat),   & ! SW radiation absorbed in snow layers (W m-2)
+         fswpenln(nx,nilyr+1,ncat),& ! visible SW entering ice layers (W m-2)
+         !!! do not see why that should be allocated here frank.kauker@awi.de
+         ! gaer_bc_3bd (icepack_nspint_3bd,icepack_nmodal1),      & ! gaer_bc_3bd, modalAsymmetryParameter5band
+         ! kaer_bc_3bd (icepack_nspint_3bd,icepack_nmodal1),      & ! kaer_bc_3bd, modalMassExtinctionCrossSection5band
+         ! waer_bc_3bd (icepack_nspint_3bd,icepack_nmodal1),      & ! waer_bc_3bd, modalSingleScatterAlbedo5band
+         ! gaer_3bd    (icepack_nspint_3bd,icepack_nmodal1),      & ! gaer_3bd, aerosolAsymmetryParameter5band
+         ! kaer_3bd    (icepack_nspint_3bd,icepack_nmodal1),      & ! kaer_3bd, aerosolMassExtinctionCrossSection5band
+         ! waer_3bd    (icepack_nspint_3bd,icepack_nmodal1),      & ! waer_3bd, aerosolSingleScatterAlbedo5band
+         ! bcenh_3bd   (icepack_nspint_3bd,icepack_nmodal1,icepack_nmodal2),    & ! bcenh_3bd, modalBCabsorptionParameter5band
+         ! gaer_bc_5bd (icepack_nspint_5bd,icepack_nmodal1),      & ! gaer_bc_5bd, modalAsymmetryParameter5band
+         ! kaer_bc_5bd (icepack_nspint_5bd,icepack_nmodal1),      & ! kaer_bc_5bd, modalMassExtinctionCrossSection5band
+         ! waer_bc_5bd (icepack_nspint_5bd,icepack_nmodal1),      & ! waer_bc_5bd, modalSingleScatterAlbedo5band
+         ! gaer_5bd    (icepack_nspint_5bd,icepack_nmodal1),      & ! gaer_5bd, aerosolAsymmetryParameter5band
+         ! kaer_5bd    (icepack_nspint_5bd,icepack_nmodal1),      & ! kaer_5bd, aerosolMassExtinctionCrossSection5band
+         ! waer_5bd    (icepack_nspint_5bd,icepack_nmodal1),      & ! waer_5bd, aerosolSingleScatterAlbedo5band
+         ! bcenh_5bd   (icepack_nspint_5bd,icepack_nmodal1,icepack_nmodal2),    & ! bcenh_5bd, modalBCabsorptionParameter5band
          bgrid(nblyr+2)              , & ! biology nondimensional vertical grid points
          igrid(nblyr+1)              , & ! biology vertical interface points
          cgrid(nilyr+1)              , & ! CICE vertical coordinate

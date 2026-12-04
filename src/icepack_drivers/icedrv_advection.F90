@@ -306,7 +306,6 @@ submodule (icedrv_main) icedrv_advection
         type(t_mesh),        target,        intent(in)     :: mesh  
         real(kind=dbl_kind), dimension(nx), intent(inout)  :: trc
         type(t_ice),        target,        intent(in)     :: ice  
-        
       
         gamma = ice%ice_gamma_fct        ! It should coinside with gamma in
                                      ! ts_solve_low_order
@@ -400,7 +399,7 @@ submodule (icedrv_main) icedrv_advection
          enddo
        
          ! pminus and pplus are to be known to neighbouting PE
-         call exchange_nod(icepminus, icepplus, p_partit)
+         call exchange_nod(icepminus, icepplus, p_partit, luse_g2g = .true.)
        
          !========================
          ! Limiting
@@ -434,7 +433,7 @@ submodule (icedrv_main) icedrv_advection
              enddo
           enddo
        
-          call exchange_nod(trc, p_partit)
+          call exchange_nod(trc, p_partit, luse_g2g = .true.)
        
           deallocate(tmin, tmax)
     
@@ -591,10 +590,10 @@ submodule (icedrv_main) icedrv_advection
                                    nt,   nt1,    k
         integer (kind=int_kind) :: nt_Tsfc, nt_qice, nt_qsno,                          & 
                                    nt_sice, nt_fbri, nt_iage, nt_FY, nt_alvl, nt_vlvl, &
-                                   nt_apnd, nt_hpnd, nt_ipnd, nt_bgc_Nit, nt_bgc_S
-        logical (kind=log_kind) :: tr_pond_topo, tr_pond_lvl, tr_pond_cesm,            &
+                                   nt_apnd, nt_hpnd, nt_ipnd
+        logical (kind=log_kind) :: tr_pond_topo, tr_pond_lvl, tr_pond_sealvl,            &
                                    tr_pond,      tr_aero,     tr_FY,                   &
-                                   tr_iage,      heat_capacity
+                                   tr_iage
         real    (kind=dbl_kind) :: puny
       
         ! Tracer dependencies and additional arrays
@@ -612,19 +611,18 @@ submodule (icedrv_main) icedrv_advection
         type(t_mesh),        target,       intent(in)    :: mesh
         type(t_ice),        target,       intent(in)    :: ice
 
-        call icepack_query_parameters(heat_capacity_out=heat_capacity,    &
-                                      puny_out=puny)
+        call icepack_query_parameters(puny_out=puny)
         call icepack_query_tracer_sizes(ntrcr_out=ntrcr, nbtrcr_out=nbtrcr)
         call icepack_query_tracer_flags(                                  &
                tr_iage_out=tr_iage, tr_FY_out=tr_FY,                      &
                tr_aero_out=tr_aero, tr_pond_out=tr_pond,                  &
-               tr_pond_cesm_out=tr_pond_cesm,                             &
-               tr_pond_lvl_out=tr_pond_lvl, tr_pond_topo_out=tr_pond_topo)
+               tr_pond_lvl_out=tr_pond_lvl, tr_pond_sealvl_out=tr_pond_sealvl, &
+               tr_pond_topo_out=tr_pond_topo)
         call icepack_query_tracer_indices(nt_Tsfc_out=nt_Tsfc, nt_qice_out=nt_qice, &
                nt_qsno_out=nt_qsno, nt_sice_out=nt_sice, nt_fbri_out=nt_fbri,       &
                nt_iage_out=nt_iage, nt_FY_out=nt_FY, nt_alvl_out=nt_alvl,           &
                nt_vlvl_out=nt_vlvl, nt_apnd_out=nt_apnd, nt_hpnd_out=nt_hpnd,       &
-               nt_ipnd_out=nt_ipnd, nt_bgc_Nit_out=nt_bgc_Nit, nt_bgc_S_out=nt_bgc_S)
+               nt_ipnd_out=nt_ipnd)
       
         narr   = 1 + ncat * (3 + ntrcr) ! max number of state variable arrays
       
@@ -650,43 +648,38 @@ submodule (icedrv_main) icedrv_advection
         call cut_off_icepack
      
         do i=1,nx
-           if (ncat < 0) then ! Do we really need this?
-     
-              call cleanup_itd  (dt,                     ntrcr,                &
-                                 nilyr,                  nslyr,                &
-                                 ncat,                   hin_max(:),           &
+           ! if (ncat < 0) then ! Do we really need this?
+           ! dtt = dt * ndtd  ! for proper averaging over thermo timestep
+              call cleanup_itd  (&
+                                 dt,                     hin_max,            &
                                  aicen(i,:),             trcrn(i,1:ntrcr,:),   &
                                  vicen(i,:),             vsnon(i,:),           &
                                  aice0(i),               aice(i),              &
-                                 n_aero,                                       &
-                                 nbtrcr,                 nblyr,                &
                                  tr_aero,                                      &
                                  tr_pond_topo,                                 &
-                                 heat_capacity,                                &
                                  first_ice(i,:),                               &
                                  trcr_depend(1:ntrcr),   trcr_base(1:ntrcr,:), &
                                  n_trcr_strata(1:ntrcr), nt_strata(1:ntrcr,:), &
                                  fpond(i),               fresh(i),             &
                                  fsalt(i),               fhocn(i),             &
-                                 faero_ocn(i,:),         fzsal(i),             &
-                                 flux_bio(i,1:nbtrcr))
+                                 faero_ocn(i,:),         fiso_ocn(i,:),        &
+                                 flux_bio(i,1:nbtrcr), Tf(i))
       
-              call icepack_aggregate (ncat,                    &
-                                     aicen(i,:),               &
-                                     trcrn(i,1:ntrcr,:),       &
-                                     vicen(i,:),               &
-                                     vsnon(i,:),               &
-                                     aice (i),                 &
-                                     trcr (i,1:ntrcr),         &
-                                     vice (i),                 &
-                                     vsno (i),                 &
-                                     aice0(i),                 &
-                                     ntrcr,                    &
-                                     trcr_depend  (1:ntrcr),   &
-                                     trcr_base    (1:ntrcr,:), &
-                                     n_trcr_strata(1:ntrcr),   &
-                                     nt_strata    (1:ntrcr,:))
-           end if
+              call icepack_aggregate (&
+                     trcrn=trcrn(i,1:ntrcr,:),     &
+                     aicen=aicen(i,:),             &
+                     vicen=vicen(i,:),             &
+                     vsnon=vsnon(i,:),             &
+                     trcr=trcr(i,1:ntrcr),        &
+                     aice=aice(i),                &
+                     vice=vice(i),                &
+                     vsno=vsno(i),                &
+                     aice0=aice0(i),               &
+                     trcr_depend=trcr_depend(1:ntrcr), &
+                     trcr_base=trcr_base(1:ntrcr,:),   &
+                     n_trcr_strata=n_trcr_strata(1:ntrcr), &
+                     nt_strata=nt_strata(1:ntrcr,:), &
+                     Tf = Tf(i) )                     
         end do
 
         deallocate(works)
@@ -706,43 +699,25 @@ submodule (icedrv_main) icedrv_advection
   
         ! local variables
   
-        integer (kind=int_kind) :: &
-           nt_alvl, nt_apnd, nt_fbri, nt_Tsfc, ktherm
-  
-        logical (kind=log_kind) :: &
-           tr_lvl, tr_pond_cesm, tr_pond_lvl, tr_pond_topo, heat_capacity
-  
-        integer (kind=int_kind) ::      &
-           k, i, n, it   , & ! counting indices
-           narrays       , & ! counter for number of state variable arrays
-           nt_qsno       , &
-           nt_qice       , &
-           nt_sice
-  
-        real (kind=dbl_kind) :: &
-           rhos       , &
-           rhoi       , &
-           Lfresh     , &
-           Tsmelt
-  
-        real (kind=dbl_kind), dimension(ncat) :: &
-           tmp, exc
-
-        real (kind=dbl_kind) :: puny
-  
-        real (kind=dbl_kind), parameter :: &
-           small = 0.000001_dbl_kind
+         logical (kind=log_kind) :: tr_lvl, tr_pond_lvl, tr_pond_topo, tr_pond_sealvl
+         integer (kind=int_kind) :: &
+               nt_alvl, nt_apnd, nt_fbri, nt_Tsfc, nt_qsno, nt_qice, nt_sice, ktherm, &
+               k, i, n, it,    & ! counting indices#
+               narrays           ! counter for number of state variable arrays
+         real (kind=dbl_kind) :: rhos, rhoi, Lfresh, Tsmelt, puny
+         real (kind=dbl_kind), dimension(ncat) :: tmp, exc
+         real (kind=dbl_kind), parameter :: small=0.000001_dbl_kind
   
         character(len=*), parameter :: subname = '(state_to_work)'
   
-        call icepack_query_tracer_flags(tr_pond_cesm_out=tr_pond_cesm,              &
+        call icepack_query_tracer_flags(    &
              tr_pond_lvl_out=tr_pond_lvl, tr_pond_topo_out=tr_pond_topo,            &
-             tr_lvl_out=tr_lvl)
+             tr_pond_sealvl_out=tr_pond_sealvl, tr_lvl_out=tr_lvl)
         call icepack_query_tracer_indices(nt_alvl_out=nt_alvl, nt_apnd_out=nt_apnd, &
              nt_fbri_out=nt_fbri, nt_qsno_out=nt_qsno,                              &
              nt_qice_out=nt_qice, nt_sice_out=nt_sice, nt_Tsfc_out=nt_Tsfc) 
         call icepack_query_parameters(rhoi_out=rhoi,     rhos_out=rhos,                   &
-                                      Lfresh_out=Lfresh, heat_capacity_out=heat_capacity, &
+                                      Lfresh_out=Lfresh,                                  &
                                       Tsmelt_out=Tsmelt, ktherm_out=ktherm,               &
                                       puny_out=puny)
         call icepack_warnings_flush(ice_stderr)
@@ -766,7 +741,7 @@ submodule (icedrv_main) icedrv_advection
                aice0(i) = works(i,1)
            end if
         enddo
-        narrays = 1
+        narrays = 1  ! aice0 is first array
   
         ! Sea ice area and volume per unit area of ice and snow
   
@@ -815,7 +790,7 @@ submodule (icedrv_main) icedrv_advection
            narrays = narrays + 3
 
            do i = 1, nx
-              call icepack_compute_tracers(ntrcr=ntrcr,trcr_depend=trcr_depend(:),    &
+              call icepack_compute_tracers(trcr_depend=trcr_depend(:),    &
                                            atrcrn = works(i,narrays+1:narrays+ntrcr), &
                                            aicen  = aicen(i,n),                       &
                                            vicen  = vicen(i,n),                       &
@@ -823,7 +798,8 @@ submodule (icedrv_main) icedrv_advection
                                            trcr_base     = trcr_base(:,:),            &
                                            n_trcr_strata = n_trcr_strata(:),          &
                                            nt_strata     = nt_strata(:,:),            &
-                                           trcrn  = trcrn(i,:,n)) 
+                                           trcrn  = trcrn(i,:,n),                    &
+                                           Tf                = Tf(i) ) 
            enddo
            
            narrays = narrays + ntrcr
@@ -934,24 +910,17 @@ submodule (icedrv_main) icedrv_advection
         ! local variables
   
         integer (kind=int_kind) :: &
-           nt_alvl, nt_apnd, nt_fbri, nt_Tsfc
-  
-        logical (kind=log_kind) :: &
-           tr_pond_cesm, tr_pond_lvl, tr_pond_topo
-  
-        integer (kind=int_kind) ::      &
+           nt_alvl, nt_apnd, nt_fbri, nt_Tsfc, nt_qsno, &
            i, n, it   , & ! counting indices
-           narrays    , & ! counter for number of state variable arrays
-           nt_qsno
-  
-        real (kind=dbl_kind) :: &
-           rhos       , &
-           Lfresh
+           narrays        ! counter for number of state variable arrays                                                                                   
+        logical (kind=log_kind) :: tr_pond_lvl, tr_pond_topo, tr_pond_sealvl
+        real (kind=dbl_kind) :: rhos, Lfresh
   
         character(len=*), parameter :: subname = '(state_to_work)'
   
-        call icepack_query_tracer_flags(tr_pond_cesm_out=tr_pond_cesm, &
-             tr_pond_lvl_out=tr_pond_lvl, tr_pond_topo_out=tr_pond_topo)
+        call icepack_query_tracer_flags( &
+             tr_pond_lvl_out=tr_pond_lvl, tr_pond_topo_out=tr_pond_topo, &
+             tr_pond_sealvl_out=tr_pond_sealvl)
         call icepack_query_tracer_indices(nt_alvl_out=nt_alvl, nt_apnd_out=nt_apnd, &
              nt_fbri_out=nt_fbri, nt_qsno_out=nt_qsno, nt_Tsfc_out=nt_Tsfc)
         call icepack_query_parameters(rhos_out=rhos, Lfresh_out=Lfresh)
@@ -971,7 +940,7 @@ submodule (icedrv_main) icedrv_advection
               works(i,narrays+2) = vicen(i,n)
               works(i,narrays+3) = vsnon(i,n)
            enddo                  ! i
-           narrays = narrays + 3
+           narrays = narrays + 3  ! i.e. narray
   
            do it = 1, ntrcr
               if (trcr_depend(it) == 0) then
@@ -984,11 +953,7 @@ submodule (icedrv_main) icedrv_advection
                  enddo
               elseif (trcr_depend(it) == 2) then
                  do i = 1, nx
-                    if (it >= nt_qsno .and. it < nt_qsno+nslyr) then
-                        works(i,narrays+it) = vsnon(i,n)*trcrn(i,it,n) 
-                    else
-                        works(i,narrays+it) = vsnon(i,n)*trcrn(i,it,n)
-                    end if
+                     works(i,narrays+it) = vsnon(i,n)*trcrn(i,it,n)
                  enddo
               elseif (trcr_depend(it) == 2+nt_alvl) then
                  do i = 1, nx
@@ -997,7 +962,7 @@ submodule (icedrv_main) icedrv_advection
                                         * trcrn(i,it,n)
                  enddo
               elseif (trcr_depend(it) == 2+nt_apnd .and. &
-                      tr_pond_cesm .or. tr_pond_topo) then
+                      tr_pond_topo .or. tr_pond_sealvl) then
                  do i = 1, nx
                     works(i,narrays+it) = aicen(i,n) &
                                         * trcrn(i,nt_apnd,n) &
@@ -1032,10 +997,8 @@ submodule (icedrv_main) icedrv_advection
 
     module subroutine cut_off_icepack
 
-        use icepack_intfc,         only: icepack_compute_tracers
-        use icepack_intfc,         only: icepack_aggregate
-        use icepack_intfc,         only: icepack_init_trcr
-        use icepack_intfc,         only: icepack_sea_freezing_temperature
+        use icepack_intfc,         only: &
+         icepack_aggregate, icepack_init_enthalpy, icepack_sea_freezing_temperature
         use icepack_therm_shared,  only: calculate_Tin_from_qin
         use icepack_mushy_physics, only: icepack_mushy_temperature_mush
   
@@ -1059,22 +1022,12 @@ submodule (icedrv_main) icedrv_advection
          real (kind=dbl_kind), dimension(ncat) :: &
            aicecat
   
-        real (kind=dbl_kind) ::         &
-           rhos,       Lfresh,          &
-           cp_ice,     cp_ocn,          &
-           qrd_snow,   qrd_ice,         &
-           Tsfc,       exc,             &
-           depressT,   Tmin,            &
-           T_air_C,    hice,            &
-           puny,       Tsmelt,          &
-           small,      rhoi,            &
-           hpnd_max          
-           
-           
+         real (kind=dbl_kind) :: &
+            rhos, Lfresh, cp_ice, cp_ocn, qrd_snow, qrd_ice, Tsfc, exc, depressT, Tmin, &
+            T_air_C, hice, puny, Tsmelt, small, rhoi, hpnd_max      
   
         logical (kind=log_kind) :: tr_brine, tr_lvl, flag_snow, flag_cold_ice, flag_warm_ice, &
-                                   tr_pond_cesm, tr_pond_topo, tr_pond_lvl, tr_FY, tr_iage,   &
-                                   heat_capacity
+                                   tr_pond_topo, tr_pond_lvl, tr_pond_sealvl, tr_FY, tr_iage
         integer (kind=int_kind) :: nt_Tsfc, nt_qice, nt_qsno, nt_sice
         integer (kind=int_kind) :: nt_fbri, nt_alvl, nt_vlvl, nt_apnd, nt_hpnd, nt_ipnd, nt_FY, nt_iage
   
@@ -1082,7 +1035,7 @@ submodule (icedrv_main) icedrv_advection
   
         call icepack_query_tracer_sizes(ntrcr_out=ntrcr)
         call icepack_query_tracer_flags(tr_brine_out=tr_brine, tr_lvl_out=tr_lvl,      &
-          tr_pond_cesm_out=tr_pond_cesm, tr_pond_topo_out=tr_pond_topo,                &
+          tr_pond_topo_out=tr_pond_topo,  tr_pond_sealvl_out=tr_pond_sealvl,           &
           tr_pond_lvl_out=tr_pond_lvl, tr_FY_out=tr_FY, tr_iage_out=tr_iage            )
         call icepack_query_tracer_indices( nt_Tsfc_out=nt_Tsfc, nt_qice_out=nt_qice,   &
           nt_qsno_out=nt_qsno, nt_sice_out=nt_sice, nt_FY_out=nt_FY,                   &
@@ -1090,25 +1043,13 @@ submodule (icedrv_main) icedrv_advection
           nt_apnd_out=nt_apnd, nt_hpnd_out=nt_hpnd, nt_ipnd_out=nt_ipnd,               &
           nt_iage_out=nt_iage                                                          )
         call icepack_query_parameters(rhos_out=rhos, rhoi_out=rhoi, Lfresh_out=Lfresh, &
-                                      cp_ice_out=cp_ice, cp_ocn_out=cp_ocn)
-        call icepack_query_parameters(depressT_out=depressT, puny_out=puny, &
-          Tsmelt_out=Tsmelt, ktherm_out=ktherm, heat_capacity_out=heat_capacity)
+                                      cp_ice_out=cp_ice, cp_ocn_out=cp_ocn, &
+                                      depressT_out=depressT, puny_out=puny, &
+                                      Tsmelt_out=Tsmelt, ktherm_out=ktherm)
         call icepack_warnings_flush(ice_stderr)
   
         small = puny        
-        Tmin  = -100.0_dbl_kind
-  
-        if (.not. heat_capacity) then ! for 0 layer thermodynamics
-           do n = 1, ncat
-              do i = 1, nx
-                 if (trcrn(i,nt_Tsfc,n) > Tf(i) .or. trcrn(i,nt_Tsfc,n)< Tmin) then
-                     trcrn(i,nt_Tsfc,n) = min(Tf(i), (T_air(i) + 273.15_dbl_kind))
-                 endif
-              enddo
-           enddo
-        endif
-  
-        if (heat_capacity) then    ! only for bl99 and mushy thermodynamics
+        Tmin  = -c100
   
         ! Here we should implement some conditions to check the tracers
         ! when ice is present, particularly enthalpy, surface temperature
@@ -1117,14 +1058,24 @@ submodule (icedrv_main) icedrv_advection
         do n = 1, ncat                      ! For each thickness cathegory
              do i = 1, nx                   ! For each grid point
   
-                  call icepack_init_trcr(T_air(i),    Tf(i),         &
-                                         salinz(i,:), Tmltz(i,:),    &
-                                         Tsfc,                       &
-                                         nilyr,        nslyr,        &
-                                         qin   (:),    qsn  (:))
+                  call icepack_init_enthalpy( &
+                        Tair=T_air(i), Tf=Tf(i),    &
+                        Sprofile=salinz(i,:),       &
+                        Tprofile=Tmltz(i,:),        &
+                        Tsfc=Tsfc,  qin=qin(:),     &
+                        qsn=qsn(:) )
                   call icepack_warnings_flush(ice_stderr)
-                  if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
-                  file=__FILE__, line=__LINE__)  
+                  if (icepack_warnings_aborted()) then
+                     write(*,*) 'Tair= ', T_air(i)
+                     write(*,*) 'Tf= ', Tf(i)
+                     write(*,*) 'Sprofile= ', salinz(i,:)
+                     write(*,*) 'Tprofile= ', Tmltz(i,:)
+                     write(*,*) 'Tsfc= ', Tsfc
+                     write(*,*) 'qin= ', qin
+                     write(*,*) 'qsn= ', qsn
+                     !call icedrv_system_abort(string=subname, &
+                     !     file=__FILE__, line=__LINE__)
+                  endif
 
                   ! Correct qin profile for melting temperatures
 
@@ -1133,7 +1084,12 @@ submodule (icedrv_main) icedrv_advection
                   qin_max(:) = rhoi * cp_ocn * (Tmltz(i,:) - 0.1_dbl_kind)  
 
                   if (vicen(i,n) > small .and. aicen(i,n) > small) then
-  
+                      ! Condition on ice salnity
+                      do k = 1, nilyr  ! Check for problematic salinities - frank-kauler@awi.de
+                         if (trcrn(i,nt_sice+k-1,n) < c0) trcrn(i,nt_sice+k-1,n) = c0
+                         if (trcrn(i,nt_sice+k-1,n) > c100) trcrn(i,nt_sice+k-1,n) = c100
+                      enddo
+
                       ! Condition on surface temperature
                       if (trcrn(i,nt_Tsfc,n) > Tsmelt .or. trcrn(i,nt_Tsfc,n) < Tmin) then
                           trcrn(i,nt_Tsfc,n) = Tsfc
@@ -1173,6 +1129,7 @@ submodule (icedrv_main) icedrv_advection
                               enddo   
                           else                        ! No snow 
                               trcrn(i,nt_qsno:nt_qsno+nslyr-1,n) = c0
+                              trcrn(i,nt_sice:nt_sice+nslyr-1,n) = c0
                           endif
   
                       end if            ! flag cold ice
@@ -1243,18 +1200,8 @@ submodule (icedrv_main) icedrv_advection
                      if (trcrn(i,nt_vlvl,n) < 0.000001_dbl_kind .or. trcrn(i,nt_alvl,n) < 0.000001_dbl_kind) trcrn(i,nt_vlvl,n) = c0
                      if (trcrn(i,nt_vlvl,n) > vicen(i,n)) trcrn(i,nt_vlvl,n) = vicen(i,n)
                  end if
-                 ! CESM melt pond parameterization
-                 if (tr_pond_cesm) then
-                     if (trcrn(i,nt_apnd,n) > c1) then
-                         trcrn(i,nt_apnd,n) = c1
-                     elseif (trcrn(i,nt_apnd,n) < 0.000001_dbl_kind) then
-                         trcrn(i,nt_apnd,n) = c0
-                     endif
-                     if (trcrn(i,nt_hpnd,n) < 0.000001_dbl_kind .or. trcrn(i,nt_apnd,n) < 0.000001_dbl_kind) trcrn(i,nt_hpnd,n) = c0
-                     if (trcrn(i,nt_hpnd,n) > hpnd_max) trcrn(i,nt_hpnd,n) = hpnd_max
-                 end if
                  ! Topo and level melt pond parameterization
-                 if (tr_pond_topo .or. tr_pond_lvl) then
+                 if (tr_pond_topo .or. tr_pond_lvl .or. tr_pond_sealvl) then
                      if (trcrn(i,nt_apnd,n) > c1) then
                          trcrn(i,nt_apnd,n) = c1
                      elseif (trcrn(i,nt_apnd,n) < 0.000001_dbl_kind) then
@@ -1279,24 +1226,22 @@ submodule (icedrv_main) icedrv_advection
            do it = 1, ntrcr
               trcr(i,it) = c0
            enddo
-           call icepack_aggregate (ncat,                    &
-                                  aicen(i,:),               &
-                                  trcrn(i,1:ntrcr,:),       &
-                                  vicen(i,:),               &
-                                  vsnon(i,:),               &
-                                  aice (i),                 &
-                                  trcr (i,1:ntrcr),         &
-                                  vice (i),                 &
-                                  vsno (i),                 &
-                                  aice0(i),                 &
-                                  ntrcr,                    &
-                                  trcr_depend  (1:ntrcr),   &
-                                  trcr_base    (1:ntrcr,:), &
-                                  n_trcr_strata(1:ntrcr),   &
-                                  nt_strata    (1:ntrcr,:))
+           call icepack_aggregate (&
+                  trcrn=trcrn(i,1:ntrcr,:),     &
+                  aicen=aicen(i,:),             &
+                  vicen=vicen(i,:),             &
+                  vsnon=vsnon(i,:),             &
+                  trcr=trcr(i,1:ntrcr),         &
+                  aice=aice(i),                 &
+                  vice=vice(i),                 &
+                  vsno =vsno(i),                &
+                  aice0=aice0(i),               &
+                  trcr_depend=trcr_depend(1:ntrcr),     &
+                  trcr_base=trcr_base(1:ntrcr,:),       &
+                  n_trcr_strata=n_trcr_strata(1:ntrcr), &
+                  nt_strata=nt_strata(1:ntrcr,:),       &
+                  Tf=Tf(i) )
         end do
-  
-        end if ! heat_capacity
   
         call icepack_warnings_flush(ice_stderr)
         if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
@@ -1305,5 +1250,3 @@ submodule (icedrv_main) icedrv_advection
     end subroutine cut_off_icepack
 
 end submodule icedrv_advection
-
-

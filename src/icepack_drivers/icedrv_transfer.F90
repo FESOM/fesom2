@@ -12,31 +12,31 @@
 
       module subroutine fesom_to_icepack(ice, mesh)
 
+          ! fesom modules
           use g_forcing_arrays, only: Tair, shum, u_wind,   v_wind,       & ! Atmospheric forcing fields
                                       shortwave,  longwave, prec_rain,    &
                                       prec_snow,  press_air
-          use g_forcing_param,  only: ncar_bulk_z_wind, ncar_bulk_z_tair, &
-                                      ncar_bulk_z_shum
           use g_sbf,            only: l_mslp                     
-          use icepack_intfc,    only: icepack_warnings_flush, icepack_warnings_aborted
-          use icepack_intfc,    only: icepack_query_parameters
-          use icepack_intfc,    only: icepack_sea_freezing_temperature
+          use icepack_intfc,    only: icepack_warnings_flush, icepack_warnings_aborted, &
+               icepack_query_parameters, icepack_sea_freezing_temperature
           use g_comm_auto,      only: exchange_nod
           use icedrv_system,    only: icedrv_system_abort
-          use g_config,         only: dt
-          use o_param,          only: mstep
           use mod_mesh
           use mod_tracer
           use mod_ice
           use g_clock
+          ! icepack modules
+          use icepack_intfc, only: icepack_warnings_flush, icepack_warnings_aborted, &
+	       icepack_query_parameters, icepack_sea_freezing_temperature
+          use icedrv_system, only: icedrv_system_abort
  
           implicit none
 
           character(len=*), parameter :: subname='(fesom_to_icepack)'
 
-          logical (kind=log_kind) :: &
-             calc_strair
-    
+          logical(kind=log_kind) :: calc_strair
+
+          ! fesom parameter
           real (kind=dbl_kind), parameter :: &
              frcvdr = 0.28_dbl_kind,    & ! frac of incoming sw in vis direct band
              frcvdf = 0.24_dbl_kind,    & ! frac of incoming sw in vis diffuse band
@@ -91,10 +91,6 @@
 
           wind(:)   = sqrt(uatm(:)**2 + vatm(:)**2)
 
-          zlvl_t    = ncar_bulk_z_tair
-          zlvl_q    = ncar_bulk_z_shum
-          zlvl_v    = ncar_bulk_z_wind
-
           if ( l_mslp ) then
              potT(:) = T_air(:)*(press_air(:)/100000.0_dbl_kind)**ex             
              rhoa(:) = press_air(:) / (R_dry * T_air(:) * (c1 + ((R_vap/R_dry) * Qa) ))
@@ -136,7 +132,20 @@
               ! freezing - melting potential
               Tf(i)   = icepack_sea_freezing_temperature(sss(i))
               frzmlt(i) = min((Tf(i)-sst(i)) * cprho * hmix(i) / dt, 1000.0_dbl_kind)
+              ! depending on 'tfrz_option', 'Tf' (deg C) is:
+              ! 'mushy':       Tf = icepack_liquidus_temperature(sss)
+              ! 'linear_salt': Tf = -depressT * sss
+              ! 'constant':    Tf = Tocnfrz
+              ! 'minus1p8':    Tf = -1.8_dbl_kind
+              ! frank.kauker@awi.de
+              if(Tf(i) >=  c0) write(*,*) 'Tf >= 0: ', Tf(i), mype, mesh%geo_coord_nod2D(1, i), mesh%geo_coord_nod2D(2, i)
+              frzmlt(i) = min( (Tf(i)-sst(i)) * cprho * hmix(i) / dt, 1000.0_dbl_kind )
+              ! Tf < sst: frzmlt negative, i.e. ice can melt
+              ! Tf > sst: frzmlt positive, i.e. ice can grow
+              !if (mesh%geo_coord_nod2D(2, i) > 89.5 * 3.14159/180.) & ! calculate pole indices for analysis/debugging; frank.kauker@awi.de
+              !     write(*,*) 'pole index =', i, mesh%geo_coord_nod2D(1, i), mesh%geo_coord_nod2D(2, i), mype
            enddo
+           !write(*,*) 'icedrv_transfer: min/max val(Tf)=', minval(Tf), maxval (Tf)
 
            ! Compute convergence and shear on the nodes
 
@@ -150,37 +159,57 @@
                  tx = tx + rdg_conv_elem(elem)  * mesh%elem_area(elem)
                  ty = ty + rdg_shear_elem(elem) * mesh%elem_area(elem)
               enddo
-              rdg_conv(i)  = tx / tvol
-              rdg_shear(i) = ty / tvol
+              rdg_conv(i)  = tx / tvol ! min(tx / tvol, 1.e-5)
+              rdg_shear(i) = ty / tvol ! min(ty / tvol, 1.e-5)
            enddo
 
-           call exchange_nod(rdg_conv, rdg_shear, p_partit)
+           call exchange_nod(rdg_conv, rdg_shear, p_partit, luse_g2g = .true.)
 
           ! Clock variables
     
           days_per_year = ndpyr
-          daymo         = num_day_in_month(fleapyear,:)
-          if (fleapyear==1) then
-             daycal     = daycal366
-          else
-             daycal     = daycal365
-          end if
-          istep1        = mstep
-          time          = mstep*dt
+          ! daymo         = num_day_in_month(fleapyear,:) - daymo is not used in Icepack columnphysics but only in the original drivers frank.kauker@awi.de
+          ! if (fleapyear==1) then - daycal is not used in Icepack columnphysics but only in the original drivers frank.kauker@awi.de
+          !   daycal     = daycal366
+          ! else
+          !    daycal     = daycal365
+          ! end if
+          ! istep1        = mstep - istep1 is not used in Icepack columnphysics but only in the original drivers frank.kauker@awi.de
+          ! time          = mstep*dt - time is not used in Icepack columnphysics but only in the original drivers frank.kauker@awi.de
           mday          = day_in_month
           month_i       = month
           nyr           = yearnew
-          sec           = timenew
-          yday          = real(ndpyr, kind=dbl_kind)
-          dayyr         = real(days_per_year, kind=dbl_kind)
-          secday        = real(sec, kind=dbl_kind)
-          calendar_type = 'Gregorian'
+          sec           = int(timenew)
+          yday          = real(daynew, kind=dbl_kind)
+          ! dayyr         = real(days_per_year, kind=dbl_kind) - dayyr is not used in Icepack columnphysics but only in the original drivers frank.kauker@awi.de
+          ! secday        = real(sec, kind=dbl_kind) - secday is defined in module icepack_parameters (icepack_parameters.F90) frank.kauker@awi.de
+          calendar_type = 'GREGORIAN'
           dt_dyn        = dt/real(ndtd,kind=dbl_kind) ! dynamics et al timestep
 
       end subroutine fesom_to_icepack
 
 !=======================================================================
+      module subroutine fesom_to_icepack_para()
 
+          ! fesom modules
+          use g_forcing_param, only: ncar_bulk_z_wind, ncar_bulk_z_tair, ncar_bulk_z_shum
+          use g_config, only: dt
+          use o_param, only: mstep
+          ! icepack modules
+          use icedrv_system, only: icedrv_system_abort
+
+          character(len=*), parameter :: subname='(fesom_to_icepack_para)'
+
+          if ( ncar_bulk_z_tair .ne. ncar_bulk_z_shum ) then
+             call icedrv_system_abort(string=subname, file=__FILE__,line= __LINE__)
+          else
+             zlvl_s    = ncar_bulk_z_tair ! should be equal to ncar_bulk_z_shum
+             zlvl_v    = ncar_bulk_z_wind
+          endif
+
+      end subroutine fesom_to_icepack_para
+
+   !=======================================================================
 
       module subroutine icepack_to_fesom( nx_in,                           &
                                           aice_out,  vice_out,  vsno_out,  &
@@ -216,7 +245,13 @@
           if (present(vice_out)              ) vice_out         = vice
           if (present(vsno_out)              ) vsno_out         = vsno
           if (present(fresh_tot_out)         ) fresh_tot_out    = fresh_tot
-          if (present(fhocn_tot_out)         ) fhocn_tot_out    = fhocn_tot
+          if (present(fhocn_tot_out)         ) then
+             where(sst > Tf)
+                                               fhocn_tot_out    = fhocn_tot
+             elsewhere
+                                               fhocn_tot_out    = c0
+             endwhere
+          endif
           if (present(strocnxT_out)          ) strocnxT_out     = strocnxT
           if (present(strocnyT_out)          ) strocnyT_out     = strocnyT
           if (present(dhi_dt_out)            ) dhi_dt_out       = dhi_dt
