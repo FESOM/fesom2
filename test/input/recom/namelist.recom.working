@@ -293,10 +293,10 @@ d_co2_calc     = 1.343e+07   ! [kg/mol]
 /
 
 &pairon
-Fe2N                  = 0.033d0     ! Fe2C * 6.625
-Fe2N_benthos          = 0.15d0      ! test, default was 0.14 Fe2C_benthos * 6.625 - will have to be tuned. [umol/m2/day]
+Fe2N                  = 0.033d0     ! Fe2C * 6.625 [umol Fe/mmol N]
+Fe2N_benthos          = 0.15d0      ! test, default was 0.14 Fe2C_benthos * 6.625 - will have to be tuned. [umol Fe/mmol N], applied to the benthic N flux
 kScavFe               = 0.07d0
-dust_sol              = 0.02d0      ! Dissolution of Dust for bioavaliable
+dust_sol              = 0.02d0      ! soluble (bioavailable) fraction of dust iron [-]
 RiverFeConc           = 100
 /
 
