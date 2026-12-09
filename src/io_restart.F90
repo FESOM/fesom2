@@ -412,7 +412,9 @@ subroutine ini_bio_io(tracers, partit, mesh)
     call bio_files%def_node_var_optional('OmegaC_3D', 'calcite saturation state',   '-',          OmegaC3D, mesh, partit)
     call bio_files%def_node_var_optional('OmegaA_3D', 'aragonite saturation state', '-',          OmegaA3D, mesh, partit)
     call bio_files%def_node_var_optional('kspc_3D',   'calcite solubility product', 'mol2/kg2',   kspc3D,   mesh, partit)
-    call bio_files%def_node_var_optional('rhoSW_3D',  'in-situ seawater density',   'kg/m3',      rhoSW3D,  mesh, partit)
+    ! rhoSW_3D: potential density (p = 0) used by REcoM for the mol/m3 <-> mol/kg
+    ! conversion in the carbonate chemistry (recom_carbonate_chemistry), not in-situ density
+    call bio_files%def_node_var_optional('rhoSW_3D',  'potential density for carbonate chemistry unit conversion', 'kg/m3', rhoSW3D, mesh, partit)
   if (ciso) then
     call bio_files%def_node_var('BenC_13', 'Benthos Carbon-13', 'mmol/m3',   Benthos(:,5), mesh, partit)
     call bio_files%def_node_var('BenCalc_13', 'Benthos Calcite-13', 'mmol/m3',   Benthos(:,6), mesh, partit) 
