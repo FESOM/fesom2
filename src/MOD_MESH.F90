@@ -17,6 +17,8 @@ TYPE SPARSE_MATRIX
      integer(int32), allocatable,   dimension(:) :: colind_loc
      integer(int32), allocatable,   dimension(:) :: rowptr_loc
      real(kind=WP),  allocatable,   dimension(:) :: pr_values !preconditioner values
+     ! Matrix for the unperturbed depth, rebuilt by init_stiff_mat_ale.
+     real(kind=WP),  allocatable,   dimension(:) :: values_ref
 END TYPE SPARSE_MATRIX
 
 TYPE T_MESH

@@ -1657,6 +1657,9 @@ subroutine init_stiff_mat_ale(partit, mesh)
     
     !___________________________________________________________________________
     deallocate(mapping)
+    if (allocated(mesh%ssh_stiff%values_ref)) deallocate(mesh%ssh_stiff%values_ref)
+    allocate(mesh%ssh_stiff%values_ref(size(mesh%ssh_stiff%values)))
+    mesh%ssh_stiff%values_ref = mesh%ssh_stiff%values
     t1=MPI_Wtime()
     if (mype==0) then
         write(*,*) '     took: ',t1-t0, ' sec'
@@ -1695,7 +1698,7 @@ subroutine update_stiff_mat_ale(partit, mesh)
     integer                             :: n, i, j, k, row, ed, n2
     integer                             :: enodes(2), elnodes(3), el(2)
     integer                             :: elem, npos(3), offset, nini, nend
-    real(kind=WP)                       :: factor 
+    real(kind=WP)                       :: factor, dh
     real(kind=WP)                       :: fx(3), fy(3)
     !___________________________________________________________________________
     ! pointer on necessary derived types
@@ -1708,9 +1711,12 @@ subroutine update_stiff_mat_ale(partit, mesh)
     ! update secod term of lhs od equation (18) of "FESOM2 from finite element 
     ! to finite volumes" --> stiff matrix part
     ! loop over lcal edges
+    ! Rebuild from the unperturbed matrix and current elevation. Accumulating
+    ! per-step increments makes rounding depend on the restart frequency.
+    mesh%ssh_stiff%values = mesh%ssh_stiff%values_ref
     factor=g*dt*alpha*theta
 
-!$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(n, i, j, k, row, ed, n2, enodes, elnodes, el, elem, npos, offset, nini, nend, fx, fy)
+!$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(n, i, j, k, row, ed, n2, enodes, elnodes, el, elem, npos, offset, nini, nend, fx, fy, dh)
     do ed=1,myDim_edge2D   !! Attention
         ! enodes ... local node indices of nodes that edge ed
         enodes=edges(:,ed)        
@@ -1748,10 +1754,12 @@ subroutine update_stiff_mat_ale(partit, mesh)
                 ! here update of second term on lhs of eq. 18 in Danilov etal 2017
                 ! --> in the initialisation of the stiff matrix the integration went 
                 !     over the unperturbed ocean depth using -zbar_e_bot 
-                ! --> here this therm is now updated with the actual change in ssh 
-                !     interpolated to the element dhe
+                ! --> add the current ssh interpolated to the element;
+                !     rigid-lid cavity elements have no elevation contribution.
                 ! calculate: - alpha*theta*g*tau*grad*(int_0^hbar(grad*(eta^(n+1)-eta^n))*dz)
-                fy(1:3) = -dhe(elem)* &
+                dh = 0.0_WP
+                if (ulevels(elem) == 1) dh = sum(hbar(elnodes))/3.0_WP
+                fy(1:3) = -dh* &
                          ( gradient_sca(1:3,el(i)) * edge_cross_dxdy(2*i  ,ed)   &
                           -gradient_sca(4:6,el(i)) * edge_cross_dxdy(2*i-1,ed) )
                           
