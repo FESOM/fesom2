@@ -118,6 +118,7 @@ subroutine recom(ice, dynamics, tracers, partit, mesh)
     real(kind=8),  allocatable :: kspc_watercolumn(:)
     real(kind=8),  allocatable :: rhoSW_watercolumn(:)
     real(kind=WP)              :: ttf_rhs_bak (mesh%nl-1, tracers%num_tracers) ! local variable ! OG - tra_diag
+    real(kind=8),dimension(mesh%nl-1) :: hydrothermal_3he_flux_loc
 
 #include "../associate_part_def.h"
 #include "../associate_mesh_def.h"
@@ -246,6 +247,9 @@ subroutine recom(ice, dynamics, tracers, partit, mesh)
         OmegaC_watercolumn(1:nzmax) = OmegaC3D(1:nzmax, n)
         kspc_watercolumn(1:nzmax)   = kspc3D(1:nzmax, n)
         rhoSW_watercolumn(1:nzmax)  = rhoSW3D(1:nzmax, n)
+
+        !!---- Hydrothermal iron flux
+        hydrothermal_3he_flux_loc(1:nzmax) = hydrothermal_3he_flux(1:nzmax, n)
 
         !!---- Biogeochemical tracers
         do tr_num = num_tracers-bgc_num+1, num_tracers
@@ -430,6 +434,7 @@ if (UseDustClimMyrio) dust_sol=1.0 !Solubulity set to one, because it is already
            , OmegaC_watercolumn                                  & ! NEW DISS OmegaC for the whole watercolumn
            , kspc_watercolumn                                    & ! NEW DISS stoichiometric solubility product for calcite [mol^2/kg^2]
            , rhoSW_watercolumn                                   & ! NEW DISS in-situ density of seawater [mol/m^3]
+           , hydrothermal_3he_flux_loc                           & ! column copy of 3-D hydrothermal 3He flux for hydrothermal iron
                            , PAR, ice, dynamics, tracers, partit, mesh)
 
         do tr_num = num_tracers-bgc_num+1, num_tracers !bgc_num+2

@@ -7,6 +7,7 @@ subroutine REcoM_sms(n,Nn,state,thick,recipthick,SurfSR,sms,Temp, Sali_depth &
         , OmegaC_watercolumn                                                 &
         , kspc_watercolumn                                                   &
         , rhoSW_watercolumn                                                  &
+        , hydrothermal_3he_flux_loc                                          &
         , Loc_slp, zF, PAR, Lond, Latd, ice, dynamics, tracers, partit, mesh)
 
     use recom_declarations
@@ -59,6 +60,8 @@ subroutine REcoM_sms(n,Nn,state,thick,recipthick,SurfSR,sms,Temp, Sali_depth &
     Real(kind=8),dimension(mesh%nl-1),intent(inout)         :: OmegaC_watercolumn   !< calcite saturation state
     Real(kind=8),dimension(mesh%nl-1),intent(inout)         :: kspc_watercolumn     !< stoichiometric solubility product [mol^2/kg^2]
     Real(kind=8),dimension(mesh%nl-1),intent(inout)         :: rhoSW_watercolumn    !< in-situ density of seawater [kg/m3]
+    
+    Real(kind=8),dimension(mesh%nl-1),intent(inout)         :: hydrothermal_3he_flux_loc
 
     real(kind=8),dimension(mesh%nl)          ,intent(in)    :: zF                   !< [m] Depth of fluxes
     real(kind=8),dimension(mesh%nl-1),intent(inout)         :: PAR
@@ -2756,7 +2759,11 @@ endif
 #if defined (__3Zoo2Det)
         - kScavFe          * DetZ2C * FreeFe        &
 #endif
-                                                   ) * dt_b + sms(k,ife)
+        ) * dt_b + sms(k,ife)
+    if (UseHydrothermalFe) then
+       sms(k,ife) = sms(k,ife) + hydrothermal_3he_flux_loc(k) * hydrothermal_fe2he
+    endif
+    
 
 !< *** Calcification ***
 !< *********************

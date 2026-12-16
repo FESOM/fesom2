@@ -10,6 +10,7 @@ subroutine REcoM_Forcing(zNodes, n, Nn, state, SurfSW, Loc_slp, Temp, Sali, Sali
             , OmegaC_watercolumn                                       &
             , kspc_watercolumn                                         &
             , rhoSW_watercolumn                                        &
+            , hydrothermal_3he_flux_loc                                &
             , PAR, ice, dynamics, tracers, partit, mesh)
 
     use recom_declarations
@@ -60,6 +61,9 @@ subroutine REcoM_Forcing(zNodes, n, Nn, state, SurfSW, Loc_slp, Temp, Sali, Sali
     real(kind=8),dimension(mesh%nl-1)         :: OmegaC_watercolumn
     real(kind=8),dimension(mesh%nl-1)         :: kspc_watercolumn
     real(kind=8),dimension(mesh%nl-1)         :: rhoSW_watercolumn
+    
+    !!---- local hydrothermal 3He flux for hydrothermal input
+    real(kind=8),dimension(mesh%nl-1)         :: hydrothermal_3he_flux_loc 
 
     real(kind=8),dimension(mesh%nl-1)         :: PAR
 
@@ -255,6 +259,7 @@ if (recom_debug .and. mype==0) print *, achar(27)//'[36m'//'     --> REcoM_sms'/
         , OmegaC_watercolumn                                           & ! DISS calcite saturation state
         , kspc_watercolumn                                             & ! DISS stoichiometric solubility product [mol^2/kg^2]
         , rhoSW_watercolumn                                            & ! DISS in-situ density of seawater [kg/m3]
+        , hydrothermal_3he_flux_loc                                    & ! local hydrothermal 3He flux
         , Loc_slp                                                      &
         , zF, PAR, Lond, Latd, ice, dynamics, tracers, partit, mesh)
 
