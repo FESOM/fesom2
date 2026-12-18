@@ -48,6 +48,9 @@ subroutine ice_TG_rhs(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     real(kind=WP), dimension(:), pointer  :: ice_temp, rhs_temp
 #endif
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:), pointer  :: tr_ice, rhs_tr_ice
+#endif /* (__seaice_tracers) */
     u_ice    => ice%uice(:)
     v_ice    => ice%vice(:)
     a_ice    => ice%data(1)%values(:)
@@ -60,6 +63,10 @@ subroutine ice_TG_rhs(ice, partit, mesh)
     ice_temp => ice%data(4)%values(:)
     rhs_temp => ice%data(4)%values_rhs(:)
 #endif
+#if defined (__seaice_tracers)
+    tr_ice => ice%data(7)%values(:)
+    rhs_tr_ice => ice%data(7)%values_rhs(:)
+#endif /* (__seaice_tracers) */
     !___________________________________________________________________________
     ! Taylor-Galerkin (Lax-Wendroff) rhs
 #ifndef ENABLE_OPENACC
@@ -75,6 +82,9 @@ subroutine ice_TG_rhs(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
         rhs_temp(row)=0._WP
 #endif
+#if defined (__seaice_tracers)
+        rhs_tr_ice(row)=0._WP
+#endif /* (__seaice_tracers) */
     END DO
 
 #ifndef ENABLE_OPENACC
@@ -130,6 +140,9 @@ subroutine ice_TG_rhs(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
             rhs_temp(row)=rhs_temp(row)+sum(entries*ice_temp(elnodes))
 #endif
+#if defined (__seaice_tracers)
+            rhs_tr_ice(row)=rhs_tr_ice(row)+sum(entries*tr_ice(elnodes))
+#endif /* (__seaice_tracers) */
         end do ! --> do j=1, nod_in_elem2D_num(row)
     end do ! --> do row=1, myDim_nod2D
 #ifndef ENABLE_OPENACC
@@ -161,6 +174,9 @@ subroutine ice_fct_solve(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
   call ice_fem_fct(4, ice, partit, mesh)    ! ice_temp
 #endif
+#if defined (__seaice_tracers)
+  call ice_fem_fct(5, ice, partit, mesh)    ! tr_ice
+#endif /* (__seaice_tracers) */
 
 end subroutine ice_fct_solve
 !
@@ -194,6 +210,9 @@ subroutine ice_solve_low_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     real(kind=WP), dimension(:), pointer  :: ice_temp, rhs_temp, m_templ
 #endif
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:), pointer  :: tr_ice, rhs_tr_ice, tr_icel
+#endif /* (__seaice_tracers) */
     a_ice        => ice%data(1)%values(:)
     m_ice        => ice%data(2)%values(:)
     m_snow       => ice%data(3)%values(:)
@@ -209,6 +228,11 @@ subroutine ice_solve_low_order(ice, partit, mesh)
     rhs_temp     => ice%data(4)%values_rhs(:)
     m_templ      => ice%data(4)%valuesl(:)
 #endif
+#if defined (__seaice_tracers)
+    tr_ice     => ice%data(7)%values(:)
+    rhs_tr_ice     => ice%data(7)%values_rhs(:)
+    tr_icel      => ice%data(7)%valuesl(:)
+#endif /* (__seaice_tracers) */
     !___________________________________________________________________________
     gamma=ice%ice_gamma_fct         ! Added diffusivity parameter
                                 ! Adjust it to ensure posivity of solution
@@ -242,6 +266,11 @@ subroutine ice_solve_low_order(ice, partit, mesh)
                   ice_temp(location(1:cn))))/mesh%area(1,row) + &
                   (1.0_WP-gamma)*ice_temp(row)
 #endif
+#if defined (__seaice_tracers)
+        tr_icel(row)=(rhs_tr_ice(row)+gamma*sum(mass_matrix(clo:clo2)* &
+                  tr_ice(location(1:cn))))/mesh%area(1,row) + &
+                  (1.0_WP-gamma)*tr_ice(row)
+#endif /* (__seaice_tracers) */
     end do
 #ifndef ENABLE_OPENACC
 !$OMP END PARALLEL DO
@@ -253,6 +282,9 @@ subroutine ice_solve_low_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     call exchange_nod(m_templ, partit, luse_g2g = .true.)
 #endif
+#if defined (__seaice_tracers)
+    call exchange_nod(tr_icel, partit, luse_g2g = .true.)
+#endif /* (__seaice_tracers) */
 
 #ifndef ENABLE_OPENACC
 !$OMP BARRIER
@@ -279,6 +311,9 @@ subroutine ice_solve_high_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     real(kind=WP), dimension(:), pointer  :: rhs_temp, m_templ, dm_temp
 #endif
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:), pointer  :: rhs_tr_ice, tr_icel, dtr_ice
+#endif /* (__seaice_tracers) */
     rhs_a        => ice%data(1)%values_rhs(:)
     rhs_m        => ice%data(2)%values_rhs(:)
     rhs_ms       => ice%data(3)%values_rhs(:)
@@ -294,6 +329,11 @@ subroutine ice_solve_high_order(ice, partit, mesh)
     m_templ      => ice%data(4)%valuesl(:)
     dm_temp      => ice%data(4)%dvalues(:)
 #endif
+#if defined (__seaice_tracers)
+    rhs_tr_ice     => ice%data(7)%values_rhs(:)
+    tr_icel      => ice%data(7)%valuesl(:)
+    dtr_ice      => ice%data(7)%dvalues(:)
+#endif /* (__seaice_tracers) */
     !___________________________________________________________________________
     ! Does Taylor-Galerkin solution
     !
@@ -313,6 +353,9 @@ subroutine ice_solve_high_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
         dm_temp(row)=rhs_temp(row)/mesh%area(1,row)
 #endif
+#if defined (__seaice_tracers)
+        dtr_ice(row)=rhs_tr_ice(row)/mesh%area(1,row)
+#endif /* (__seaice_tracers) */
     end do
 #ifndef ENABLE_OPENACC
 !$OMP END PARALLEL DO
@@ -323,6 +366,9 @@ subroutine ice_solve_high_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     call exchange_nod(dm_temp, partit, luse_g2g = .true.)
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+    call exchange_nod(dtr_ice, partit, luse_g2g = .true.)
+#endif /* (__seaice_tracers) */
 #ifndef ENABLE_OPENACC
 !$OMP BARRIER
 #endif
@@ -355,6 +401,10 @@ subroutine ice_solve_high_order(ice, partit, mesh)
             rhs_new     = rhs_temp(row) - sum(mass_matrix(clo:clo2)*dm_temp(location(1:cn)))
             m_templ(row)= dm_temp(row)+rhs_new/mesh%area(1,row)
 #endif
+#if defined (__seaice_tracers)
+            rhs_new     = rhs_tr_ice(row) - sum(mass_matrix(clo:clo2)*dtr_ice(location(1:cn)))
+            tr_icel(row)= dtr_ice(row)+rhs_new/mesh%area(1,row)
+#endif /* (__seaice_tracers) */
         end do
 #ifndef ENABLE_OPENACC
 !$OMP END DO
@@ -376,6 +426,9 @@ subroutine ice_solve_high_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
             dm_temp(row)=m_templ(row)
 #endif
+#if defined (__seaice_tracers)
+            dtr_ice(row)=tr_icel(row)
+#endif /* (__seaice_tracers) */
         end do
 #ifndef ENABLE_OPENACC
 !$OMP END DO
@@ -388,6 +441,9 @@ subroutine ice_solve_high_order(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
         call exchange_nod(dm_temp, partit, luse_g2g = .true.)
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+        call exchange_nod(dtr_ice, partit, luse_g2g = .true.)
+#endif /* (__seaice_tracers) */
 #ifndef ENABLE_OPENACC
 !$OMP BARRIER
 #endif
@@ -420,6 +476,9 @@ subroutine ice_fem_fct(tr_array_id, ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     real(kind=WP), dimension(:)  , pointer  :: ice_temp, m_templ, dm_temp
 #endif
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:)  , pointer  :: tr_ice, tr_icel, dtr_ice
+#endif /* (__seaice_tracers) */
     a_ice     => ice%data(1)%values(:)
     m_ice     => ice%data(2)%values(:)
     m_snow    => ice%data(3)%values(:)
@@ -439,6 +498,11 @@ subroutine ice_fem_fct(tr_array_id, ice, partit, mesh)
     m_templ   => ice%data(4)%valuesl(:)
     dm_temp   => ice%data(4)%dvalues(:)
 #endif
+#if defined (__seaice_tracers)
+    tr_ice  => ice%data(7)%values(:)
+    tr_icel   => ice%data(7)%valuesl(:)
+    dtr_ice   => ice%data(7)%dvalues(:)
+#endif /* (__seaice_tracers) */
     !___________________________________________________________________________
     ! It should coinside with gamma in ts_solve_low_order
     gamma=ice%ice_gamma_fct
@@ -521,6 +585,14 @@ subroutine ice_fem_fct(tr_array_id, ice, partit, mesh)
             end do
         end if
 #endif
+#if defined (__seaice_tracers)
+        if (tr_array_id==5) then
+            do q=1,3
+                icefluxes(elem,q)=-sum(icoef(:,q)*(gamma*tr_ice(elnodes) + &
+                            dtr_ice(elnodes)))*(vol/mesh%area(1,elnodes(q)))/12.0_WP
+            end do
+        end if
+#endif /* (__seaice_tracers) */
     end do
 #ifndef ENABLE_OPENACC
 !$OMP END DO
@@ -631,6 +703,29 @@ subroutine ice_fem_fct(tr_array_id, ice, partit, mesh)
 #endif
     end if
 #endif
+#if defined (__seaice_tracers)
+    if (tr_array_id==5) then
+#ifndef ENABLE_OPENACC
+!$OMP DO
+#else
+        !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT)
+#endif
+        do row=1, partit%myDim_nod2D
+            if (mesh%ulevels_nod2d(row)>1) cycle
+            n=mesh%nn_num(row)
+            tmax(row)=max(maxval(tr_icel(mesh%nn_pos(1:n,row))), maxval(tr_ice(mesh%nn_pos(1:n,row))))
+            tmin(row)=min(minval(tr_icel(mesh%nn_pos(1:n,row))), minval(tr_ice(mesh%nn_pos(1:n,row))))
+            ! Admissible increments
+            tmax(row)=tmax(row)-tr_icel(row)
+            tmin(row)=tmin(row)-tr_icel(row)
+        end do
+#ifndef ENABLE_OPENACC
+!$OMP END DO
+#else
+        !$ACC END PARALLEL LOOP
+#endif
+    end if
+#endif /* (__seaice_tracers) */
 
     !___________________________________________________________________________
     ! Sums of positive/negative fluxes to node row
@@ -949,6 +1044,60 @@ subroutine ice_fem_fct(tr_array_id, ice, partit, mesh)
 #endif
     end if
 #endif
+#if defined (__seaice_tracers)
+    if(tr_array_id==5) then
+#ifndef ENABLE_OPENACC
+!$OMP DO
+#else
+        !$ACC PARALLEL LOOP GANG VECTOR DEFAULT(PRESENT)
+#endif
+        do n=1,partit%myDim_nod2D
+            if(mesh%ulevels_nod2D(n)>1) cycle
+            tr_ice(n)=tr_icel(n)
+        end do
+#ifndef ENABLE_OPENACC
+!$OMP END DO
+        ! node-owned gather over nod_in_elem2D, as above
+!$OMP DO
+        do n=1, partit%myDim_nod2D
+            do k=1, mesh%nod_in_elem2D_num(n)
+                elem=mesh%nod_in_elem2D(k,n)
+                if(mesh%ulevels(elem)>1) cycle
+                q=1
+                if (mesh%elem2D_nodes(2,elem)==n) q=2
+                if (mesh%elem2D_nodes(3,elem)==n) q=3
+                tr_ice(n)=tr_ice(n)+icefluxes(elem,q)
+            end do
+        end do
+!$OMP END DO
+#else
+        !$ACC END PARALLEL LOOP
+#if !defined(DISABLE_OPENACC_ATOMICS)
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(elnodes) DEFAULT(PRESENT)
+#else
+        !$ACC UPDATE SELF(tr_ice, icefluxes)
+#endif
+        do elem=1, partit%myDim_elem2D
+            ! if cavity cycle over
+            if(mesh%ulevels(elem)>1) cycle
+
+            elnodes=mesh%elem2D_nodes(:,elem)
+            do q=1,3
+                n=elnodes(q)
+#if !defined(DISABLE_OPENACC_ATOMICS)
+                !$ACC ATOMIC UPDATE
+#endif
+                tr_ice(n)=tr_ice(n)+icefluxes(elem,q)
+            end do
+        end do
+#if !defined(DISABLE_OPENACC_ATOMICS)
+        !$ACC END PARALLEL LOOP
+#else
+        !$ACC UPDATE DEVICE(tr_ice)
+#endif
+#endif
+    end if
+#endif /* (__seaice_tracers) */
 #ifndef ENABLE_OPENACC
 !$OMP END PARALLEL
 #endif
@@ -956,6 +1105,9 @@ subroutine ice_fem_fct(tr_array_id, ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     call exchange_nod(ice_temp, partit, luse_g2g = .true.)
 #endif
+#if defined (__seaice_tracers)
+    call exchange_nod(tr_ice, partit, luse_g2g = .true.)
+#endif /* (__seaice_tracers) */
 
 #ifdef ENABLE_OPENACC
 !$ACC END DATA

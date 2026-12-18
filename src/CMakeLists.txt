@@ -72,7 +72,8 @@ if(${ENABLE_OPENMP})
    find_package(OpenMP REQUIRED COMPONENTS Fortran)
 endif()
 
-option(RECOM_COUPLED "Use RECOM" OFF)
+option(RECOM_COUPLED "Use RECOM" ON)
+option(SEAICE_TRACERS "Use sea ice iron tracer (needs RECOM_COUPLED)" ON)
 message(STATUS "RECOM_COUPLED: ${RECOM_COUPLED}")
 
 option(USE_ICEPACK "Use ICEPACK" OFF)
@@ -400,6 +401,9 @@ endif()
 
 if(${RECOM_COUPLED})
    target_compile_definitions(${PROJECT_NAME} PRIVATE __recom USE_PRECISION=2 __usetp) #__3Zoo2Det __coccos)
+   if(SEAICE_TRACERS)
+      target_compile_definitions(${PROJECT_NAME} PRIVATE __seaice_tracers)
+   endif()
 endif()
 
 if(${FESOM_PROFILING})

@@ -121,6 +121,9 @@ end subroutine oce_fluxes_mom
 !_______________________________________________________________________________
 ! transmits the relevant fields from the ocean to the ice model
 subroutine ocean2ice(ice, dynamics, tracers, partit, mesh)
+#if defined (__seaice_tracers)
+    use recom_config, only: ife
+#endif /* (__seaice_tracers) */
     implicit none
     type(t_ice)   , intent(inout), target :: ice
     type(t_dyn)   , intent(in)   , target :: dynamics
@@ -132,6 +135,10 @@ subroutine ocean2ice(ice, dynamics, tracers, partit, mesh)
     real(kind=WP), dimension(:,:)  , pointer :: temp, salt
     real(kind=WP), dimension(:,:,:), pointer :: UV
     real(kind=WP), dimension(:)    , pointer :: S_oc_array, T_oc_array, u_w, v_w, elevation
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:,:)  , pointer :: fe_tra
+    real(kind=WP), dimension(:)    , pointer :: Fe_oc_array
+#endif /* (__seaice_tracers) */
     temp       => tracers%data(1)%values(:,:)
     salt       => tracers%data(2)%values(:,:)
     UV         => dynamics%uv(:,:,:)
@@ -140,6 +147,10 @@ subroutine ocean2ice(ice, dynamics, tracers, partit, mesh)
     T_oc_array => ice%srfoce_temp(:)
     S_oc_array => ice%srfoce_salt(:)
     elevation  => ice%srfoce_ssh(:)
+#if defined (__seaice_tracers)
+    fe_tra      => tracers%data(ife+2)%values(:,:)   ! Fe tracer, BGC tracers start after T and S
+    Fe_oc_array => ice%srfoce_fe(:)                  ! surface ocean Fe for sea-ice tracer
+#endif /* (__seaice_tracers) */
     
     !___________________________________________________________________________
     ! the arrays in the ice model are renamed
@@ -151,6 +162,9 @@ subroutine ocean2ice(ice, dynamics, tracers, partit, mesh)
             T_oc_array(n) = temp(1,n)
             S_oc_array(n) = salt(1,n) + S_ref_anomaly   ! state stores S-S_ref (0 unless use_salt_anomaly)
             elevation(n)  = mesh%hbar(n)
+#if defined (__seaice_tracers)
+            Fe_oc_array(n) = fe_tra(1,n)
+#endif /* (__seaice_tracers) */
         end do
 !$OMP END DO
     else
@@ -160,6 +174,9 @@ subroutine ocean2ice(ice, dynamics, tracers, partit, mesh)
              T_oc_array(n) = (T_oc_array(n)*real(ice%ice_steps_since_upd,WP)+temp(1,n))/real(ice%ice_steps_since_upd+1,WP)
              S_oc_array(n) = (S_oc_array(n)*real(ice%ice_steps_since_upd,WP)+salt(1,n)+S_ref_anomaly)/real(ice%ice_steps_since_upd+1,WP)
              elevation(n)  = (elevation(n) *real(ice%ice_steps_since_upd,WP)+  mesh%hbar(n))/real(ice%ice_steps_since_upd+1,WP)
+#if defined (__seaice_tracers)
+             Fe_oc_array(n) = (Fe_oc_array(n)*real(ice%ice_steps_since_upd,WP)+fe_tra(1,n))/real(ice%ice_steps_since_upd+1,WP)
+#endif /* (__seaice_tracers) */
         end do
 !$OMP END DO
     end if

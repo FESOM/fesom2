@@ -158,6 +158,11 @@ TYPE T_ICE
     real(kind=WP), allocatable, dimension(:)    :: stress_atmice_x, stress_iceoce_x
     real(kind=WP), allocatable, dimension(:)    :: stress_atmice_y, stress_iceoce_y
 
+#if defined (__seaice_tracers)
+    real(kind=WP), allocatable, dimension(:)    :: tr_flx_atmice, tr_flx_iceocn
+    real(kind=WP), allocatable, dimension(:)    :: srfoce_fe                     ! surface ocean Fe
+#endif /* (__seaice_tracers) */
+
     ! oce temp, salt, ssh, and uv at surface
     real(kind=WP), allocatable, dimension(:)    :: srfoce_temp, srfoce_salt, srfoce_ssh
 !     real(kind=WP), allocatable, dimension(:,:)  :: srfoce_uv
@@ -172,8 +177,10 @@ TYPE T_ICE
     real(kind=WP), allocatable, dimension(:)    :: h_ice, h_snow    
 
     !___________________________________________________________________________
-    ! total number of ice tracers (default=3, 1=area, 2=mice, 3=msnow, (4=ice_temp)
-#if defined (__oifs) || defined (__ifsinterface)
+    ! total number of ice tracers (default=3, 1=area, 2=mice, 3=msnow, (4=ice_temp), (7=seaice_iron)
+#if defined (__seaice_tracers)
+    integer                                     :: num_itracers=7
+#elif defined (__oifs) || defined (__ifsinterface)
     integer                                     :: num_itracers=6
 #else
 !    integer                                     :: num_itracers=3
@@ -481,6 +488,11 @@ subroutine WRITE_T_ICE(ice, unit, iostat, iomsg)
     call write_bin_array(ice%stress_iceoce_x, unit, iostat, iomsg)
     call write_bin_array(ice%stress_atmice_y, unit, iostat, iomsg)
     call write_bin_array(ice%stress_iceoce_y, unit, iostat, iomsg)
+#if defined (__seaice_tracers)
+    call write_bin_array(ice%tr_flx_atmice  , unit, iostat, iomsg)
+    call write_bin_array(ice%tr_flx_iceocn  , unit, iostat, iomsg)
+    call write_bin_array(ice%srfoce_fe      , unit, iostat, iomsg)
+#endif /* (__seaice_tracers) */
     call write_bin_array(ice%srfoce_u       , unit, iostat, iomsg)
     call write_bin_array(ice%srfoce_v       , unit, iostat, iomsg)
     call write_bin_array(ice%srfoce_temp    , unit, iostat, iomsg)
@@ -554,6 +566,11 @@ subroutine READ_T_ICE(ice, unit, iostat, iomsg)
     call read_bin_array(ice%stress_iceoce_x , unit, iostat, iomsg)
     call read_bin_array(ice%stress_atmice_y , unit, iostat, iomsg)
     call read_bin_array(ice%stress_iceoce_y , unit, iostat, iomsg)
+#if defined (__seaice_tracers)
+    call read_bin_array(ice%tr_flx_atmice   , unit, iostat, iomsg)
+    call read_bin_array(ice%tr_flx_iceocn   , unit, iostat, iomsg)
+    call read_bin_array(ice%srfoce_fe       , unit, iostat, iomsg)
+#endif /* (__seaice_tracers) */
     call read_bin_array(ice%srfoce_u        , unit, iostat, iomsg)
     call read_bin_array(ice%srfoce_v        , unit, iostat, iomsg)
     call read_bin_array(ice%srfoce_temp     , unit, iostat, iomsg)

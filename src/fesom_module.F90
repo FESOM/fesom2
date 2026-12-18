@@ -894,6 +894,9 @@ contains
 #if defined (__oifs) || defined (__ifsinterface)
     !$ACC ENTER DATA CREATE (f%ice%data(4)%values, f%ice%data(4)%valuesl, f%ice%data(4)%dvalues, f%ice%data(4)%values_rhs, f%ice%data(4)%values_div_rhs)
 #endif
+#if defined (__seaice_tracers)
+    !$ACC ENTER DATA CREATE (f%ice%data(7)%values, f%ice%data(7)%valuesl, f%ice%data(7)%dvalues, f%ice%data(7)%values_rhs, f%ice%data(7)%values_div_rhs)
+#endif
     !$ACC ENTER DATA COPYIN (f%dynamics)
     !$ACC ENTER DATA CREATE (f%dynamics%w, f%dynamics%w_e, f%dynamics%uv)
     ! momentum rhs (compute_vel_rhs): uv_rhsAB holds the Adams-Bashforth history and lives
@@ -934,6 +937,9 @@ contains
     type(tracers_info_type)               :: tracers_info
     integer, pointer                      :: s_nod2D(:), r_nod2D(:), s_nod3D(:,:,:), r_nod3D(:,:,:)
     real(kind=WP_full)                    :: dt_r8, kappa_r8, timenew_r8 ! recom() declares them inout
+#if defined (__seaice_tracers)
+    real(kind=WP_full), allocatable       :: flx_atmice_r8(:)
+#endif /* (__seaice_tracers) */
 #endif
 
     !=====================
@@ -1219,6 +1225,10 @@ contains
         timenew_r8 = timenew
 
         if (conservation_freq > 0) call conservation_recom('before', tracers_info, f%tracers, f%partit, f%mesh)
+#if defined (__seaice_tracers)
+        ! Fe flux atmosphere -> ice, set by recom()
+        allocate(flx_atmice_r8, source=real(f%ice%tr_flx_atmice, WP_full))
+#endif /* (__seaice_tracers) */
         f%t_recom_s = MPI_Wtime()
         call recom(real(f%ice%data(1)%values, WP_full), f%mesh%nl, &
                    f%mesh%ulevels_nod2d, f%mesh%nlevels_nod2D, f%mesh%hnode,     &
@@ -1235,7 +1245,15 @@ contains
                    real(press_air, WP_full), real(u_wind, WP_full), real(v_wind, WP_full), &
                    real(stress_atmoce_x, WP_full), real(stress_atmoce_y, WP_full), &
                    real(shortwave, WP_full), use_age_tracer, use_transit, l_sf6, &
-                   l_f11, l_f12, l_r14c, l_r39ar)
+                   l_f11, l_f12, l_r14c, l_r39ar &
+#if defined (__seaice_tracers)
+                   , flx_atmice_r8, real(f%ice%tr_flx_iceocn, WP_full) &
+#endif /* (__seaice_tracers) */
+                   )
+#if defined (__seaice_tracers)
+        f%ice%tr_flx_atmice = real(flx_atmice_r8, WP)
+        deallocate(flx_atmice_r8)
+#endif /* (__seaice_tracers) */
         f%t_recom_e = MPI_Wtime()
         if (conservation_freq > 0) call conservation_recom('after', tracers_info, f%tracers, f%partit, f%mesh)
         ! the tracers REcoM changed, back into WP; what is below the WP resolution goes into the carry
@@ -1556,6 +1574,9 @@ contains
     !$ACC EXIT DATA DELETE (f%ice%data(1)%values_div_rhs, f%ice%data(2)%values_div_rhs, f%ice%data(3)%values_div_rhs)
 #if defined (__oifs) || defined (__ifsinterface)
     !$ACC EXIT DATA DELETE (f%ice%data(4)%values, f%ice%data(4)%valuesl, f%ice%data(4)%dvalues, f%ice%data(4)%values_rhs, f%ice%data(4)%values_div_rhs)
+#endif
+#if defined (__seaice_tracers)
+    !$ACC EXIT DATA DELETE (f%ice%data(7)%values, f%ice%data(7)%valuesl, f%ice%data(7)%dvalues, f%ice%data(7)%values_rhs, f%ice%data(7)%values_div_rhs)
 #endif
     !$ACC EXIT DATA DELETE (f%ice%data, f%ice%work, f%ice%work%fct_massmatrix)
     !$ACC EXIT DATA DELETE (f%ice)

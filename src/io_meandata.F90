@@ -55,10 +55,10 @@ module io_MEANDATA
   ! there and stay untouched.
   character(len=16), parameter :: cavity_masked_2d(*) = [character(len=16) :: &
       'sst', 'sss', 'tos', 'sos', 'ssh', 'unod_sfc', 'vnod_sfc', &
-      'a_ice', 'm_ice', 'm_snow', 'h_ice', 'h_snow', 'vol_ice', 'vol_snow', &
+      'a_ice', 'm_ice', 'm_snow', 'tr_ice', 'h_ice', 'h_snow', 'vol_ice', 'vol_snow', &
       'uice', 'vice', 'ist', 'alb', 'strength_ice', 'apnd', 'hpnd', 'ipnd', &
       'thdgrarea', 'thdgrice', 'thdgrsnw', 'dyngrarea', 'dyngrice', 'dyngrsnw', &
-      'atmice_x', 'atmice_y', 'iceoce_x', 'iceoce_y']
+      'atmice_x', 'atmice_y', 'iceoce_x', 'iceoce_y', 'flx_iceocn', 'flx_atmice']
 
   ! 2D fields the XIOS path sends unmasked at cavity columns (ulevels > 1): every other
   ! 2D field gets _FillValue there. fw and fh are fluxes into the cavity water, the
@@ -1071,6 +1071,20 @@ CASE ('m_snow    ')
     if (use_ice) then
     call def_stream(mesh%nod2D, partit%myDim_nod2D, 'm_snow',   'snow height per unit area',      'm',      ice%data(3)%values(1:partit%myDim_nod2D),     io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
     end if
+#if defined (__seaice_tracers)
+CASE ('tr_ice    ')
+    if (use_ice) then
+    call def_stream(mesh%nod2D, partit%myDim_nod2D, 'tr_ice', 'ice_tracer', 'umol m-3', ice%data(7)%values(1:partit%myDim_nod2D),     io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
+    end if
+CASE ('flx_iceocn')
+    if (use_ice) then
+    call def_stream(mesh%nod2D, partit%myDim_nod2D, 'flx_iceocn', 'ice-ocean tracer flux', 'umol m-2 s-1', ice%tr_flx_iceocn(1:partit%myDim_nod2D), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
+    end if
+CASE ('flx_atmice')
+    if (use_ice) then
+    call def_stream(mesh%nod2D, partit%myDim_nod2D, 'flx_atmice', 'atm-ice tracer flux', 'umol m-2 s-1', ice%tr_flx_atmice(1:partit%myDim_nod2D), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
+    end if
+#endif /* (__seaice_tracers) */
 CASE ('h_ice ')
     if (use_ice) then
     call def_stream(mesh%nod2D, partit%myDim_nod2D, 'h_ice',    'ice thickness over ice-covered fraction',   'm',     ice%h_ice(1:partit%myDim_nod2D), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)

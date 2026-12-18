@@ -167,6 +167,9 @@ subroutine ice_timestep(step, ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     !$ACC UPDATE DEVICE (ice%data(4)%values, ice%data(4)%valuesl, ice%data(4)%dvalues, ice%data(4)%values_rhs, ice%data(4)%values_div_rhs)
 #endif
+#if defined (__seaice_tracers)
+    !$ACC UPDATE DEVICE (ice%data(7)%values, ice%data(7)%valuesl, ice%data(7)%dvalues, ice%data(7)%values_rhs, ice%data(7)%values_div_rhs)
+#endif
 
     !___________________________________________________________________________
     ! start compute dynamical growth rates of ice, snow and area. store variables before the 
@@ -253,6 +256,9 @@ subroutine ice_timestep(step, ice, partit, mesh)
     !$ACC HOST (ice%data(1)%values_div_rhs, ice%data(2)%values_div_rhs, ice%data(3)%values_div_rhs)
 #if defined (__oifs) || defined (__ifsinterface)
     !$ACC UPDATE HOST (ice%data(4)%values, ice%data(4)%valuesl, ice%data(4)%dvalues, ice%data(4)%values_rhs, ice%data(4)%values_div_rhs)
+#endif
+#if defined (__seaice_tracers)
+    !$ACC UPDATE HOST (ice%data(7)%values, ice%data(7)%valuesl, ice%data(7)%dvalues, ice%data(7)%values_rhs, ice%data(7)%values_div_rhs)
 #endif
 
 #if defined (__oifs) || defined (__ifsinterface)

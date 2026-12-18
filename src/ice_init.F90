@@ -194,6 +194,11 @@ subroutine ice_init(ice, partit, mesh)
     allocate(ice%stress_iceoce_x(      node_size))
     allocate(ice%stress_atmice_y(      node_size))
     allocate(ice%stress_iceoce_y(      node_size))
+#if defined (__seaice_tracers)
+    allocate(ice%tr_flx_atmice(        node_size))
+    allocate(ice%tr_flx_iceocn(        node_size))
+    allocate(ice%srfoce_fe(            node_size))
+#endif /* (__seaice_tracers) */
     allocate(ice%h_ice          (      node_size))
     allocate(ice%h_snow         (      node_size))    
     ice%uice            = 0.0_WP
@@ -206,6 +211,11 @@ subroutine ice_init(ice, partit, mesh)
     ice%vice_old        = 0.0_WP
     ice%stress_atmice_y = 0.0_WP
     ice%stress_iceoce_y = 0.0_WP
+#if defined (__seaice_tracers)
+    ice%tr_flx_atmice   = 0.0_WP
+    ice%tr_flx_iceocn   = 0.0_WP
+    ice%srfoce_fe       = 0.0_WP
+#endif /* (__seaice_tracers) */
     ice%h_ice           = 0.0_WP
     ice%h_snow          = 0.0_WP    
     if (ice%whichEVP /= 0) then

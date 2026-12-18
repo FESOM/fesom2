@@ -2580,6 +2580,9 @@ FUNCTION bc_surface(n, id, sval, nzmin, partit, mesh, sst, sss, aice)
         else
            bc_surface= dt*(AtmFeInput(n) + virtual_dfe(n))
         end if
+#if defined (__seaice_tracers)
+        bc_surface = bc_surface + dt*IceFeInput(n)
+#endif /* (__seaice_tracers) */
     CASE (1020:1021) ! Cal
         bc_surface=0.0_WP
     CASE (1022) ! OXY

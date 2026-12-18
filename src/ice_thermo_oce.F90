@@ -10,6 +10,9 @@ module ice_thermo_oce_module
     USE g_comm_auto
     USE g_sbf, only: l_snow
     USE g_clock
+#if defined (__seaice_tracers)
+    USE recom_config, only: sitr_frac_from_freezing
+#endif /* (__seaice_tracers) */
 
     implicit none
 
@@ -46,12 +49,18 @@ subroutine cut_off(ice, partit, mesh)
 #if defined (__oifs) || defined (__ifsinterface)
     real(kind=WP), dimension(:), pointer  :: ice_temp
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:), pointer  :: tr_ice
+#endif /* (__seaice_tracers) */
     a_ice    => ice%data(1)%values(:)
     m_ice    => ice%data(2)%values(:)
     m_snow   => ice%data(3)%values(:)
 #if defined (__oifs) || defined (__ifsinterface)
     ice_temp => ice%data(4)%values(:)
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+    tr_ice   => ice%data(7)%values(:)
+#endif /* (__seaice_tracers) */
 
 #if defined (__oifs)
     n_coldice = 0
@@ -75,6 +84,9 @@ DO n=1, partit%myDim_nod2D+partit%eDim_nod2D
         
         ice_temp(n)=273.15_WP
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+        tr_ice(n)  =0.0_WP
+#endif /* (__seaice_tracers) */
    end if
     !___________________________________________________________________________
     ! lower cutoff: m_ice
@@ -85,6 +97,9 @@ DO n=1, partit%myDim_nod2D+partit%eDim_nod2D
 #if defined (__oifs) || defined (__ifsinterface)
         ice_temp(n)=273.15_WP
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+        tr_ice(n)  =0.0_WP
+#endif /* (__seaice_tracers) */
    end if
      
     !___________________________________________________________________________
@@ -149,6 +164,10 @@ subroutine thermodynamics(ice, partit, mesh)
     real(kind=WP)  :: lid_clo, o2ihf
     real(kind=WP)  :: lat
     real(kind=WP)  :: geolon, geolat
+#if defined (__seaice_tracers)
+    real(kind=WP)  :: tr_in_ice, tr_in_oce, tr_flx_atmice, tr_flx_iceocn
+    real(kind=WP)  :: sitr_from_freezing
+#endif /* (__seaice_tracers) */
     
     !_____________________________________________________________________________
     ! pointer on necessary derived types
@@ -161,6 +180,10 @@ subroutine thermodynamics(ice, partit, mesh)
     real(kind=WP), dimension(:)  , pointer :: thdgr, thdgrsn, thdgra, thdgr_old, t_skin, ustar_aux
     real(kind=WP), dimension(:)  , pointer :: S_oc_array, T_oc_array, u_w, v_w
     real(kind=WP), dimension(:)  , pointer :: fresh_wa_flux, net_heat_flux
+#if defined (__seaice_tracers)
+    real(kind=WP), dimension(:)  , pointer :: tr_ice, tr_ice_old
+    real(kind=WP), dimension(:)  , pointer :: flx_atmice, flx_iceocn, Fe_oc_array
+#endif /* (__seaice_tracers) */
     myDim_nod2d   => partit%myDim_nod2D
     eDim_nod2D    => partit%eDim_nod2D
     ulevels_nod2D  (1    :myDim_nod2D+eDim_nod2D) => mesh%ulevels_nod2D(:)
@@ -173,6 +196,13 @@ subroutine thermodynamics(ice, partit, mesh)
     a_ice_old     => ice%data(1)%values_old(:)
     m_ice_old     => ice%data(2)%values_old(:)
     m_snow_old    => ice%data(3)%values_old(:)
+#if defined (__seaice_tracers)
+    tr_ice        => ice%data(7)%values(:)
+    tr_ice_old    => ice%data(7)%values_old(:)
+    flx_atmice    => ice%tr_flx_atmice(:)
+    flx_iceocn    => ice%tr_flx_iceocn(:)
+    Fe_oc_array   => ice%srfoce_fe(:)
+#endif /* (__seaice_tracers) */
     thdgr         => ice%thermo%thdgr
     thdgrsn       => ice%thermo%thdgrsn
     thdgra        => ice%thermo%thdgra
@@ -197,7 +227,11 @@ subroutine thermodynamics(ice, partit, mesh)
 !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(i, j, elem, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rsss, rsf, evap_in, ug, ustar, T_oc, S_oc, &
 !$OMP                                  h_ml, t, ch, ce, ch_i, ce_i, fw, ehf, evap, ithdgr, ithdgrsn, iflice, hflatow, hfsenow, hflwrdout,    &
 !$OMP                                  subli, lid_clo, lat, geolon, geolat, o2ihf, fwice, fwsnw, ithdgra, &
+#if defined (__seaice_tracers)
+!$OMP                                  hfswrow, hflwrow, hfradow, tr_in_ice, tr_in_oce, tr_flx_atmice, tr_flx_iceocn, sitr_from_freezing)
+#else
 !$OMP                                  hfswrow, hflwrow, hfradow)
+#endif /* (__seaice_tracers) */
 !$OMP DO
     do i=1, myDim_nod2D
         ustar=0.0_WP
@@ -269,13 +303,24 @@ subroutine thermodynamics(ice, partit, mesh)
             lid_clo=ice%thermo%h0_s
         endif
         
+#if defined (__seaice_tracers)
+        tr_in_ice          = tr_ice(i)                            ! tracer concentration in sea ice
+        tr_in_oce          = Fe_oc_array(i)                       ! tracer concentration in seawater
+        tr_flx_atmice      = flx_atmice(i)                        ! tracer flux atmosphere -> ice
+        tr_flx_iceocn      = 0.0_WP                               ! tracer flux ice -> ocean, zero before thermodynamics
+        sitr_from_freezing = tr_in_oce * sitr_frac_from_freezing  ! tracer concentration in newly formed ice
+#endif /* (__seaice_tracers) */
 
         !_______________________________________________________________________
         ! do ice thermodynamics
         call therm_ice(ice%thermo, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rsss, &
                       ug, ustar, T_oc, S_oc, h_ml, t, ice%ice_dt, ch, ce, ch_i, ce_i, &
                       evap_in, fw, fwice, fwsnw, ehf, evap, rsf, ithdgr, ithdgrsn, ithdgra, iflice, &
-                      hflatow, hfsenow, hflwrdout, hfswrow, hflwrow, hfradow, lid_clo, geolon, geolat, subli)
+                      hflatow, hfsenow, hflwrdout, hfswrow, hflwrow, hfradow, lid_clo, geolon, geolat, subli &
+#if defined (__seaice_tracers)
+                      , tr_in_ice, sitr_from_freezing, tr_flx_iceocn &
+#endif /* (__seaice_tracers) */
+                      )
         
         !_______________________________________________________________________
         ! write ice thermodyn. results into arrays
@@ -329,6 +374,13 @@ subroutine thermodynamics(ice, partit, mesh)
             prec_rain(i)     = rain
             prec_snow(i)     = snow
         end if
+#if defined (__seaice_tracers)
+        ! tr_in_ice (after melting/freezing) + atmosphere flux
+        tr_ice_old(i) = tr_ice(i)
+        tr_ice(i)     = tr_in_ice + tr_flx_atmice * ice%ice_dt / max(h, ice%thermo%hmin) ! prevent overflow
+        ! tracer flux ice -> ocean to global array
+        flx_iceocn(i) = tr_flx_iceocn
+#endif /* (__seaice_tracers) */
     end do
 !$OMP END DO
 !$OMP END PARALLEL 
@@ -339,7 +391,11 @@ end subroutine thermodynamics
 subroutine therm_ice(ithermp, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rsss, &
                     ug, ustar, T_oc, S_oc, H_ML, t, ice_dt, ch, ce, ch_i, ce_i,    &
                     evap_in, fw, fwice, fwsnw, ehf, evap, rsf, dhgrowth, dhsngrowth, dAgrowth, iflice,     &
-                    hflatow, hfsenow, hflwrdout, hfswrow, hflwrow, hfradow, lid_clo, geolon, geolat, subli)
+                    hflatow, hfsenow, hflwrdout, hfswrow, hflwrow, hfradow, lid_clo, geolon, geolat, subli &
+#if defined (__seaice_tracers)
+                    , tr_in_ice, sitr_from_freezing, tr_flx_iceocn &
+#endif /* (__seaice_tracers) */
+                    )
     ! Ice Thermodynamic growth model     
     !
     ! Input parameters:
@@ -365,6 +421,10 @@ subroutine therm_ice(ithermp, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rss
     ! ch_i - transfer coefficient for sensible heat (for ice)
     ! ce_i - transfer coefficient for evaporation   (for ice)  
     ! lid_clo - lid closing parameter
+#if defined (__seaice_tracers)
+    ! tr_in_ice - tracer concentration in ice, before being changed by melting and freezing
+    ! sitr_from_freezing - tracer concentration in fresh new ice from normal freezing
+#endif /* (__seaice_tracers) */
     ! geolon - geographical longitude
     ! geolat - geographical latitude
     ! Output parameters:
@@ -377,6 +437,10 @@ subroutine therm_ice(ithermp, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rss
     ! fwice - freshwater flux due to ice melting [m water/ice_dt]
     ! fwsnw - freshwater flux due to snow melting [m water/ice_dt]
     ! ehf   - net heat flux at the ocean surface [W/m2]        !RTnew
+#if defined (__seaice_tracers)
+    ! tr_in_ice - tracer concentration in ice after taking into account melting and freezing
+    ! tr_flx_iceocn - ice-ocean flux of tracer from melting and freezing
+#endif /* (__seaice_tracers) */
     ! hflatow   - latent heat flux 
     ! hfsenow   - sensible heat flux 
     ! hflwrdout - outgoing radiation 
@@ -396,6 +460,10 @@ subroutine therm_ice(ithermp, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rss
     real(kind=WP)  rh,rA,qhst,sn,hsntmp,o2ihf,evap
     real(kind=WP)  iflice, hflatow, hfsenow, hflwrdout, hfswrow, hflwrow, hfradow
     real(kind=WP)  lid_clo, geolon, geolat
+#if defined (__seaice_tracers)
+    real(kind=WP)  tr_in_ice, tr_flx_iceocn, sitr_from_freezing
+    real(kind=WP)  growfac, meltpart
+#endif /* (__seaice_tracers) */
     !___________________________________________________________________________
     logical      , pointer :: snowdist, new_iclasses
     integer      , pointer :: iclasses, open_water_albedo
@@ -569,6 +637,20 @@ subroutine therm_ice(ithermp, h, hsn, A, fsh, flo, Ta, qa, rain, snow, runo, rss
     dhsngrowth=hsn-dhsngrowth  ! Change in snow thickness due to thermodynamic melting
 
     ! (without snow fall). This is a negative value (MINUS snow melt)
+
+#if defined (__seaice_tracers)
+    ! formulation from MITgcm
+    growfac = 1.0_WP
+    meltpart = 0.0_WP
+    if (dhgrowth.gt.0.0_WP) growfac = (h - dhgrowth) / h  ! h=0 cannot happen, since dhgrowth>0
+    if (dhgrowth.lt.0.0_WP) meltpart = -dhgrowth
+    ! new ice mixes in; melting leaves concentration unchanged
+    tr_in_ice = tr_in_ice * growfac + sitr_from_freezing * (1.0_WP - growfac)
+    ! tracer flux ice -> ocean: melting minus freezing
+    tr_flx_iceocn = tr_flx_iceocn + meltpart * tr_in_ice &
+       - sitr_from_freezing * (1.0_WP - growfac) * h
+    tr_flx_iceocn = tr_flx_iceocn / ice_dt  ! Conversion: 'per time step' -> 'per second'
+#endif /* (__seaice_tracers) */
 
     dhgrowth=dhgrowth/ice_dt       ! Conversion: 'per time step' -> 'per second'
     dhsngrowth=dhsngrowth/ice_dt   ! Conversion: 'per time step' -> 'per second'
@@ -989,7 +1071,12 @@ end function compute_solar_zenith_angle
 ! configurations thermodynamics_acc covers: constant open-water albedo, no observed thickness distribution
 logical function thermo_device_ok(ice)
     type(t_ice), intent(in) :: ice
+#if defined (__seaice_tracers)
+    ! thermodynamics_acc has no sea-ice tracer: use host thermodynamics
+    thermo_device_ok = .false.
+#else
     thermo_device_ok = ice%thermo%open_water_albedo == 0 .and. .not. ice%thermo%new_iclasses
+#endif /* (__seaice_tracers) */
 end function thermo_device_ok
 !
 !

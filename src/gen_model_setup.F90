@@ -322,6 +322,11 @@ subroutine setup_model(partit)
   read (fileunit, NML=paballasting, iostat=istat)
   if (istat /= 0) call check_namelist_read(fileunit, 'paballasting', nmlfile, partit)
 
+#if defined (__seaice_tracers)
+  read (fileunit, NML=pa_seaiceiron, iostat=istat)
+  if (istat /= 0) call check_namelist_read(fileunit, 'pa_seaiceiron', nmlfile, partit)
+#endif /* (__seaice_tracers) */
+
   read (fileunit, NML=paciso, iostat=istat)
   if (istat /= 0) call check_namelist_read(fileunit, 'paciso', nmlfile, partit)
 

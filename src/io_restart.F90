@@ -360,6 +360,9 @@ subroutine ini_ice_io(ice, partit, mesh)
   call ice_files%def_node_var_optional('ice_albedo', 'ice albedo',    '-',   ice%atmcoupl%ice_alb, mesh, partit)
   call ice_files%def_node_var_optional('ice_temp', 'ice surface temperature',  'K',   ice%data(4)%values, mesh, partit)
 #endif /* (__oifs) */
+#if defined (__seaice_tracers)
+  call ice_files%def_node_var_optional('ice_iron', 'dissolved iron in seaice', '-', ice%data(7)%values(:), mesh, partit)
+#endif /* (__seaice_tracers) */
 #if defined (__oasis)
   !---wiso-code
   if (lwiso) then
