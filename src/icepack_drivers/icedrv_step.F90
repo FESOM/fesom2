@@ -3,19 +3,16 @@
 !  Contains Icepack component driver routines common to all drivers.
 !
 !  Authors: Lorenzo Zampieri ( lorenzo.zampieri@awi.de )
+!  Adapted for Icepack 1.5.0 by F. Kauker (frank.kauker@awi.de)
 !=======================================================================
 
 submodule (icedrv_main) icedrv_step
 
       use icedrv_kinds
       use icedrv_system,    only: icedrv_system_abort
-      use icepack_intfc,    only: icepack_warnings_flush
-      use icepack_intfc,    only: icepack_warnings_aborted
-      use icepack_intfc,    only: icepack_query_tracer_flags
-      use icepack_intfc,    only: icepack_query_tracer_indices
-      use icepack_intfc,    only: icepack_query_tracer_sizes
-      use icepack_intfc,    only: icepack_query_parameters
-      
+      use icepack_intfc,    only: &
+            icepack_warnings_flush, icepack_warnings_aborted, icepack_query_tracer_flags,      &
+            icepack_query_tracer_indices, icepack_query_tracer_sizes, icepack_query_parameters
 
       implicit none
 
@@ -36,8 +33,7 @@ submodule (icedrv_main) icedrv_step
           implicit none
     
           ! local variables    
-          integer (kind=int_kind) :: &
-             i               ! horizontal indices
+          integer (kind=int_kind) :: i               ! horizontal indices
     
           character(len=*), parameter :: subname='(prep_radiation)'
     
@@ -52,16 +48,25 @@ submodule (icedrv_main) icedrv_step
              alidr_init(i) = alidr_ai(i)
              alidf_init(i) = alidf_ai(i)
  
-             call icepack_prep_radiation(ncat=ncat, nilyr=nilyr, nslyr=nslyr, &
+             call icepack_prep_radiation( &
                           aice=aice(i),   aicen=aicen(i,:), &
                           swvdr=swvdr(i), swvdf=swvdf(i),   &
                           swidr=swidr(i), swidf=swidf(i),   &
-                          alvdr_ai=alvdr_ai(i), alvdf_ai=alvdf_ai(i), &
-                          alidr_ai=alidr_ai(i), alidf_ai=alidf_ai(i), &
+                          alvdr_ai=alvdr_ai(i),             &
+                          alvdf_ai=alvdf_ai(i),             &
+                          alidr_ai=alidr_ai(i),             &
+                          alidf_ai=alidf_ai(i),             &
                           scale_factor=scale_factor(i),     &
-                          fswsfcn=fswsfcn(i,:),   fswintn=fswintn(i,:),     &
-                          fswthrun=fswthrun(i,:), fswpenln=fswpenln(i,:,:), &
-                          Sswabsn=Sswabsn(i,:,:), Iswabsn=Iswabsn(i,:,:))
+                          fswsfcn=fswsfcn(i,:),             &
+                          fswintn=fswintn(i,:),             &
+                          fswthrun=fswthrun(i,:),           &
+                          fswthrun_vdr=fswthrun_vdr(i,:),   &
+                          fswthrun_vdf=fswthrun_vdf(i,:),   &
+                          fswthrun_idr=fswthrun_idr(i,:),   &
+                          fswthrun_idf=fswthrun_idf(i,:),   &
+                          fswpenln=fswpenln(i,:,:),         &
+                          Sswabsn=Sswabsn(i,:,:),           &
+                          Iswabsn=Iswabsn(i,:,:) )
  
           enddo               ! i
           call icepack_warnings_flush(ice_stderr)
@@ -83,11 +88,9 @@ submodule (icedrv_main) icedrv_step
 
           implicit none
 
-          logical (kind=log_kind) :: & 
-             prescribed_ice ! if .true., use prescribed ice instead of computed
+          logical (kind=log_kind) :: prescribed_ice ! if .true., use prescribed ice instead of computed
     
-          real (kind=dbl_kind), intent(in) :: &
-             dt      ! time step
+          real (kind=dbl_kind), intent(in) :: dt      ! time step
     
           ! local variables
     
@@ -97,18 +100,17 @@ submodule (icedrv_main) icedrv_step
              k, kk              ! indices for aerosols
     
           integer (kind=int_kind) :: &
-             ntrcr, nt_apnd, nt_hpnd, nt_ipnd, nt_alvl, nt_vlvl, nt_Tsfc, &
-             nt_iage, nt_FY, nt_qice, nt_sice, nt_aero, nt_qsno
+             ntrcr, nt_apnd, nt_hpnd, nt_ipnd, nt_alvl, nt_vlvl, nt_Tsfc,   &
+             nt_iage, nt_FY, nt_qice, nt_sice, nt_qsno, nt_fsd,             &
+             nt_aero, nt_isosno, nt_isoice, nt_rsnw, nt_smice, nt_smliq
     
           logical (kind=log_kind) :: &
-             tr_iage, tr_FY, tr_aero, tr_pond, tr_pond_cesm, &
-             tr_pond_lvl, tr_pond_topo, calc_Tsfc
+          tr_iage, tr_FY, tr_aero, tr_iso, calc_Tsfc, snwgrain
     
-          real (kind=dbl_kind), dimension(n_aero,2,ncat) :: &
-             aerosno,  aeroice    ! kg/m^2
-    
-          real (kind=dbl_kind) :: &
-             puny
+          real (kind=dbl_kind), dimension(n_aero,2,ncat) :: aerosno,  aeroice ! kg/m^2
+          real (kind=dbl_kind), dimension(n_iso,ncat) :: isosno, isoice       ! kg/m^2
+          real (kind=dbl_kind), dimension(nslyr,ncat) :: rsnwn, smicen, smliqn
+          real (kind=dbl_kind) :: puny
     
           character(len=*), parameter :: subname='(step_therm1)'
     
@@ -116,22 +118,18 @@ submodule (icedrv_main) icedrv_step
           ! query icepack values
           !-----------------------------------------------------------------
     
-          call icepack_query_parameters(puny_out=puny)
-          call icepack_query_parameters(calc_Tsfc_out=calc_Tsfc)
+          call icepack_query_parameters(puny_out=puny, calc_Tsfc_out=calc_Tsfc, snwgrain_out=snwgrain)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
     
-          call icepack_query_tracer_sizes( &
-               ntrcr_out=ntrcr)
+          call icepack_query_tracer_sizes(ntrcr_out=ntrcr)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
     
           call icepack_query_tracer_flags( &
-               tr_iage_out=tr_iage, tr_FY_out=tr_FY, &
-               tr_aero_out=tr_aero, tr_pond_out=tr_pond, tr_pond_cesm_out=tr_pond_cesm, &
-               tr_pond_lvl_out=tr_pond_lvl, tr_pond_topo_out=tr_pond_topo)
+                tr_iage_out=tr_iage, tr_FY_out=tr_FY, tr_aero_out=tr_aero,  tr_iso_out=tr_iso)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
@@ -141,7 +139,9 @@ submodule (icedrv_main) icedrv_step
                nt_alvl_out=nt_alvl, nt_vlvl_out=nt_vlvl, nt_Tsfc_out=nt_Tsfc, &
                nt_iage_out=nt_iage, nt_FY_out=nt_FY, &
                nt_qice_out=nt_qice, nt_sice_out=nt_sice, &
-               nt_aero_out=nt_aero, nt_qsno_out=nt_qsno)
+               nt_aero_out=nt_aero, nt_qsno_out=nt_qsno,                          &
+               nt_rsnw_out=nt_rsnw, nt_smice_out=nt_smice, nt_smliq_out=nt_smliq, &
+               nt_isosno_out=nt_isosno, nt_isoice_out=nt_isoice, nt_fsd_out=nt_fsd)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
@@ -151,7 +151,12 @@ submodule (icedrv_main) icedrv_step
           prescribed_ice = .false.
           aerosno(:,:,:) = c0
           aeroice(:,:,:) = c0
-    
+          isosno (:,:)   = c0
+          isoice (:,:)   = c0
+          rsnwn  (:,:)   = c0
+          smicen (:,:)   = c0
+          smliqn (:,:)   = c0
+
           do i = 1, nx
     
           !-----------------------------------------------------------------
@@ -171,6 +176,11 @@ submodule (icedrv_main) icedrv_step
           enddo ! i
 
           do i = 1, nx
+            if(mype==7.and.i==5) then
+               l_print_point=.true.
+            else
+               l_print_point=.false.
+            endif
             if (tr_aero) then
               ! trcrn(nt_aero) has units kg/m^3
               do n=1,ncat
@@ -183,9 +193,30 @@ submodule (icedrv_main) icedrv_step
                       * vicen_init(i,n)
                 enddo
               enddo
-            endif ! tr_aero
+            endif 
+
+            if (tr_iso) then
+               ! trcrn(nt_isosno/ice) has units kg/m^3
+               do n = 1, ncat
+                  do k = 1, n_iso
+                     isosno(k,n) = trcrn(i,nt_isosno+k-1,n) * vsnon_init(i,n)
+                     isoice(k,n) = trcrn(i,nt_isoice+k-1,n) * vicen_init(i,n)
+                  enddo
+               enddo
+            endif
+
+            if (snwgrain) then
+               do n = 1, ncat
+                  do k = 1, nslyr
+                     rsnwn (k,n) = trcrn(i,nt_rsnw +k-1,n)
+                     smicen(k,n) = trcrn(i,nt_smice+k-1,n)
+                     smliqn(k,n) = trcrn(i,nt_smliq+k-1,n)
+                  enddo
+               enddo
+            endif
     
-            call icepack_step_therm1(dt=dt, ncat=ncat, nilyr=nilyr, nslyr=nslyr, &
+            call icepack_step_therm1( &
+                dt=dt,                        &
                 aicen_init = aicen_init(i,:), &
                 vicen_init = vicen_init(i,:), &
                 vsnon_init = vsnon_init(i,:), &
@@ -204,16 +235,21 @@ submodule (icedrv_main) icedrv_step
                 ipnd = trcrn(i,nt_ipnd,:),                 & 
                 iage = trcrn(i,nt_iage,:),                 &
                 FY   = trcrn(i,nt_FY,:),                   & 
+                rsnwn  = rsnwn (:,:),            &
+                smicen = smicen(:,:),            &
+                smliqn = smliqn(:,:),            &
                 aerosno = aerosno(:,:,:),        &
                 aeroice = aeroice(:,:,:),        &
+                isosno  = isosno(:,:),           &
+                isoice  = isoice(:,:),           &
                 uatm = uatm(i), vatm = vatm(i),  &
                 wind = wind(i),                  &
-                zlvl_v = zlvl_v,                 &
-                zlvl_q = zlvl_q,                 &
-                zlvl_t = zlvl_t,                 &
+                zlvl = zlvl_v,                 &
                 Qa   = Qa(i),   rhoa = rhoa(i),  &
+                Qa_iso = Qa_iso(i,:),            &
                 Tair = T_air(i), Tref = Tref(i), &
                 Qref = Qref(i), Uref = Uref(i),  &
+                Qref_iso = Qref_iso(i,:),        &
                 Cdn_atm_ratio = Cdn_atm_ratio(i),&
                 Cdn_ocn       = Cdn_ocn(i),      &
                 Cdn_ocn_skin  = Cdn_ocn_skin(i), &
@@ -235,24 +271,41 @@ submodule (icedrv_main) icedrv_step
                 strocnxT = strocnxT(i),   strocnyT  = strocnyT(i),    &
                 fbot     = fbot(i),       frzmlt    = frzmlt(i),      &
                 Tbot     = Tbot(i),       Tsnice    = Tsnice(i),      &
-                rside    = rside(i),      fside     = fside(i),       &
+                rsiden   = rsiden(i,:),                               &
+                wlat     = wlat(i),                                   &
                 fsnow    = fsnow(i),      frain     = frain(i),       &
-                fpond    = fpond(i),                                  &
+                fpond    = fpond(i),      fsloss    = fsloss(i),      &
                 fsurf    = fsurf(i),      fsurfn    = fsurfn(i,:),    &
                 fcondtop = fcondtop(i),   fcondtopn = fcondtopn(i,:), &
                 fcondbot = fcondbot(i),   fcondbotn = fcondbotn(i,:), &
                 fswsfcn  = fswsfcn(i,:),  fswintn   = fswintn(i,:),   &
-                fswthrun = fswthrun(i,:), fswabs    = fswabs(i),      &
+                fswthrun = fswthrun(i,:),                             &
+                fswthrun_vdr = fswthrun_vdr(i,:),                     &
+                fswthrun_vdf = fswthrun_vdf(i,:),                     &
+                fswthrun_idr = fswthrun_idr(i,:),                     &
+                fswthrun_idf = fswthrun_idf(i,:),                     &
+                fswabs    = fswabs(i),                                &
                 flwout   = flwout(i),     flw       = flw(i),         &
                 fsens    = fsens(i),      fsensn    = fsensn(i,:),    &
                 flat     = flat(i),       flatn     = flatn(i,:),     &
                 fresh    = fresh(i),      fsalt     = fsalt(i),       &
-                fhocn    = fhocn(i),      fswthru   = fswthru(i),     &
+                fhocn    = fhocn(i),                                  &
+                fswthru   = fswthru(i),                               &
+                fswthru_vdr= fswthru_vdr(i),                          &
+                fswthru_vdf= fswthru_vdf(i),                          &
+                fswthru_idr= fswthru_idr(i),                          &
+                fswthru_idf= fswthru_idf(i),                          &
                 flatn_f  = flatn_f(i,:),  fsensn_f  = fsensn_f(i,:),  &
                 fsurfn_f = fsurfn_f(i,:),                             &
                 fcondtopn_f = fcondtopn_f(i,:),                       &
                 faero_atm   = faero_atm(i,1:n_aero),                  &
                 faero_ocn   = faero_ocn(i,1:n_aero),                  &
+                fiso_atm    = fiso_atm   (i,:),                       &
+                fiso_ocn    = fiso_ocn   (i,:),                       &
+                fiso_evap   = fiso_evap  (i,:),                       &
+                HDO_ocn     = HDO_ocn (i),                            &
+                H2_16O_ocn  = H2_16O_ocn (i),                         &
+                H2_18O_ocn  = H2_18O_ocn (i),                         &
                 Sswabsn  = Sswabsn(i,:,:),Iswabsn   = Iswabsn(i,:,:), &
                 evap = evap(i), evaps = evaps(i), evapi = evapi(i),   &
                 dhsn     = dhsn(i,:),     ffracn    = ffracn(i,:),    &
@@ -261,7 +314,9 @@ submodule (icedrv_main) icedrv_step
                 melts    = melts(i),      meltsn    = meltsn(i,:),    &
                 congel   = congel(i),     congeln   = congeln(i,:),   &
                 snoice   = snoice(i),     snoicen   = snoicen(i,:),   &
-                dsnown   = dsnown(i,:),                               &
+                dsnow    = dsnow(i),      dsnown    = dsnown(i,:),    &
+                meltsliqn= meltsliqn(i,:),                            &
+                afsdn    = trcrn(i,nt_fsd:nt_fsd+nfsd-1,:),           &
                 lmask_n  = lmask_n(i),    lmask_s   = lmask_s(i),     &
                 mlt_onset=mlt_onset(i),   frz_onset = frz_onset(i),   &
                 yday = yday,  prescribed_ice = prescribed_ice)
@@ -279,7 +334,28 @@ submodule (icedrv_main) icedrv_step
                   enddo
                 enddo
               enddo
-            endif ! tr_aero
+            endif 
+
+            if (tr_iso) then
+               do n = 1, ncat
+                  if (vicen(i,n) > puny) isoice(:,n) = isoice(:,n)/vicen(i,n)
+                  if (vsnon(i,n) > puny) isosno(:,n) = isosno(:,n)/vsnon(i,n)
+                  do k = 1, n_iso
+                     trcrn(i,nt_isosno+k-1,n) = isosno(k,n)
+                     trcrn(i,nt_isoice+k-1,n) = isoice(k,n)
+                  enddo
+               enddo
+            endif
+               
+            if (snwgrain) then
+               do n = 1, ncat
+                  do k = 1, nslyr
+                     trcrn(i,nt_rsnw +k-1,n) = rsnwn (k,n)
+                     trcrn(i,nt_smice+k-1,n) = smicen(k,n)
+                     trcrn(i,nt_smliq+k-1,n) = smliqn(k,n)
+                  enddo
+               enddo
+            endif
             
           enddo ! i
           call icepack_warnings_flush(ice_stderr)
@@ -292,6 +368,8 @@ submodule (icedrv_main) icedrv_step
 ! Driver for thermodynamic changes not needed for coupling:
 ! transport in thickness space, lateral growth and melting.
 !
+! authors: William H. Lipscomb, LANL
+!          Elizabeth C. Hunke, LANL
 
       subroutine step_therm2 (dt)
 
@@ -314,8 +392,8 @@ submodule (icedrv_main) icedrv_step
           logical (kind=log_kind) :: &
              tr_fsd  ! floe size distribution tracers
              
-          logical (kind=log_kind) :: &
-             update_ocn_f  ! floe size distribution tracers   
+          character (len=char_len) :: &
+             wave_height_type ! type of significant wave height forcing   
           
           character(len=*), parameter :: subname='(step_therm2)'
     
@@ -325,8 +403,8 @@ submodule (icedrv_main) icedrv_step
     
           call icepack_query_tracer_sizes(ntrcr_out=ntrcr, nbtrcr_out=nbtrcr)
           call icepack_query_tracer_flags(tr_fsd_out=tr_fsd)
-          call icepack_query_parameters(update_ocn_f_out=update_ocn_f)
-          call icepack_warnings_flush(ice_stderr)
+          call icepack_query_parameters(wave_height_type_out=wave_height_type)
+          call icepack_warnings_flush(nu_diag)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
     
@@ -334,13 +412,14 @@ submodule (icedrv_main) icedrv_step
     
           do i = 1, nx
     
-             ! wave_sig_ht - compute here to pass to add new ice
-             if (tr_fsd) &
-             wave_sig_ht(i) = c4*SQRT(SUM(wave_spectrum(i,:)*dwavefreq(:)))
+             ! significant wave height                                                                                                            
+             if (tr_fsd .and. trim(wave_height_type) == 'internal') then
+                wave_sig_ht(i) = c4*SQRT(SUM(wave_spectrum(i,:)*dwavefreq(:)))
+                ! else wave_sig_ht = 0 unless provided by coupler or other external data                                                             
+             endif
     
-             call icepack_step_therm2(dt=dt, ncat=ncat,                &
-                          nltrcr=nltrcr, nilyr=nilyr, nslyr=nslyr,     &
-                          hin_max=hin_max(:), nblyr=nblyr,             &   
+             call icepack_step_therm2(dt=dt,                           &
+                          hin_max=hin_max(:),                           &   
                           aicen=aicen(i,:),                            &
                           vicen=vicen(i,:),                            &
                           vsnon=vsnon(i,:),                            &
@@ -354,31 +433,32 @@ submodule (icedrv_main) icedrv_step
                           n_trcr_strata=n_trcr_strata(1:ntrcr),        &
                           nt_strata=nt_strata(1:ntrcr,:),              &
                           Tf=Tf(i), sss=sss(i),                        &
-                          salinz=salinz(i,:), fside=fside(i),          &
-                          rside=rside(i),   meltl=meltl(i),            &
+                          salinz=salinz(i,:),                          &
+                          wlat=wlat(i),                                &
+                          rsiden=rsiden(i,:), meltl=meltl(i),          &
                           frzmlt=frzmlt(i), frazil=frazil(i),          &
                           frain=frain(i),   fpond=fpond(i),            &
                           fresh=fresh(i),   fsalt=fsalt(i),            &
-                          fhocn=fhocn(i),   update_ocn_f=update_ocn_f, &
-                          bgrid=bgrid,      cgrid=cgrid,               &
-                          igrid=igrid,      faero_ocn=faero_ocn(i,:),  &
+                          fhocn=fhocn(i),                              &
+                          faero_ocn=faero_ocn(i,:),  &
                           first_ice=first_ice(i,:),                    &
-                          fzsal=fzsal(i),                              &
                           flux_bio=flux_bio(i,1:nbtrcr),               &
                           ocean_bio=ocean_bio(i,1:nbtrcr),             &
                           frazil_diag=frazil_diag(i),                  &
                           frz_onset=frz_onset(i),                      &
                           yday=yday,                                   &
-                          nfsd=nfsd,   wave_sig_ht=wave_sig_ht(i),     &
+                          fiso_ocn=fiso_ocn(i,:),                      &
+                          HDO_ocn=HDO_ocn(i),                          &
+                          H2_16O_ocn=H2_16O_ocn(i),                    &
+                          H2_18O_ocn=H2_18O_ocn(i),                    &
+                          wave_sig_ht=wave_sig_ht(i),                  &
                           wave_spectrum=wave_spectrum(i,:),            &
                           wavefreq=wavefreq(:),                        &
-                          dwavefreq=dwavefreq(:),                      &
                           d_afsd_latg=d_afsd_latg(i,:),                &
                           d_afsd_newi=d_afsd_newi(i,:),                &
                           d_afsd_latm=d_afsd_latm(i,:),                &
                           d_afsd_weld=d_afsd_weld(i,:),                &
-                          floe_rad_c=floe_rad_c(:),                    &
-                          floe_binwidth=floe_binwidth(:))
+                          dpnd_melt=dpnd_melt(i))
 
           enddo                     ! i
           call icepack_warnings_flush(ice_stderr)
@@ -410,11 +490,9 @@ submodule (icedrv_main) icedrv_step
     
           integer (kind=int_kind) :: & 
              i,     & ! horizontal indices
-             ntrcr, & !
-             nt_iage  !
+             ntrcr, nt_iage  
     
-          logical (kind=log_kind) :: &
-             tr_iage  ! ice age tracer
+          logical (kind=log_kind) :: tr_iage  ! ice age tracer
     
           character(len=*), parameter :: subname='(update_state)'
     
@@ -443,17 +521,21 @@ submodule (icedrv_main) icedrv_step
           ! Aggregate the updated state variables (includes ghost cells). 
           !----------------------------------------------------------------- 
      
-             call icepack_aggregate (ncat=ncat,                     &
-                          aicen=aicen(i,:), trcrn=trcrn(i,1:ntrcr,:), &
-                          vicen=vicen(i,:), vsnon=vsnon(i,:),       &
-                          aice =aice (i),   trcr =trcr (i,1:ntrcr), &
-                          vice =vice (i),   vsno =vsno (i),         &
-                          aice0=aice0(i),                           &
-                          ntrcr=ntrcr,                              &
-                          trcr_depend=trcr_depend    (1:ntrcr),     &
-                          trcr_base=trcr_base        (1:ntrcr,:),   &
-                          n_trcr_strata=n_trcr_strata(1:ntrcr),     &
-                          nt_strata=nt_strata        (1:ntrcr,:))
+             call icepack_aggregate ( &
+                  trcrn=trcrn(i,1:ntrcr,:),     &
+                  aicen=aicen(i,:),             &
+                  vicen=vicen(i,:),             &
+                  vsnon=vsnon(i,:),             &
+                  trcr=trcr(i,1:ntrcr),         &
+                  aice=aice(i),                 &
+                  vice=vice(i),                 &
+                  vsno=vsno(i),                 &
+                  aice0=aice0(i),               &
+                  trcr_depend=trcr_depend(1:ntrcr),     &
+                  trcr_base=trcr_base(1:ntrcr,:),       &
+                  n_trcr_strata=n_trcr_strata(1:ntrcr), &
+                  nt_strata=nt_strata(1:ntrcr,:),       &
+                  Tf=Tf(i) )
     
           !-----------------------------------------------------------------
           ! Compute thermodynamic area and volume tendencies.
@@ -484,6 +566,8 @@ submodule (icedrv_main) icedrv_step
 !
 ! Run one time step of wave-fracturing the floe size distribution
 !
+! authors: Lettie Roach, NIWA
+!          Elizabeth C. Hunke, LANL  
 
       subroutine step_dyn_wave (dt)
  
@@ -498,33 +582,23 @@ submodule (icedrv_main) icedrv_step
           ! local variables
     
           integer (kind=int_kind) :: &
-             i, j,            & ! horizontal indices
-             ntrcr,           & !
-             nbtrcr             !
-    
-          character (len=char_len) :: wave_spec_type
+             i           ! horizontal indices
     
           character(len=*), parameter :: subname = '(step_dyn_wave)'
     
-          call icepack_query_parameters(wave_spec_type_out=wave_spec_type)
-          call icepack_warnings_flush(ice_stderr)
-          if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
-                 file=__FILE__,line= __LINE__)
-    
           do i = 1, nx
                d_afsd_wave(i,:) = c0
-               call icepack_step_wavefracture (wave_spec_type=wave_spec_type, &
-                            dt=dt, ncat=ncat, nfsd=nfsd, nfreq=nfreq, &
+               call icepack_step_wavefracture (            &
+                            dt=dt, nfreq=nfreq,                    &
                             aice          = aice         (i),      &
                             vice          = vice         (i),      &
                             aicen         = aicen        (i,:),    &
-                            floe_rad_l    = floe_rad_l     (:),    &
-                            floe_rad_c    = floe_rad_c     (:),    &
                             wave_spectrum = wave_spectrum(i,:),    &
                             wavefreq      = wavefreq       (:),    &
                             dwavefreq     = dwavefreq      (:),    &
                             trcrn         = trcrn        (i,:,:),  &
-                            d_afsd_wave   = d_afsd_wave  (i,:))
+                            d_afsd_wave   = d_afsd_wave  (i,:),    &
+                            wave_height   = wave_sig_ht  (i))
           end do ! i
     
           call icepack_warnings_flush(ice_stderr)
@@ -545,19 +619,13 @@ submodule (icedrv_main) icedrv_step
     
           implicit none
 
-          real (kind=dbl_kind), intent(in) :: &
-             dt      ! time step
+          real (kind=dbl_kind), intent(in) :: dt      ! time step
     
-          integer (kind=int_kind), intent(in) :: &
-             ndtd    ! number of dynamics subcycles
+          integer (kind=int_kind), intent(in) :: ndtd    ! number of dynamics subcycles
     
           ! local variables
     
-          integer (kind=int_kind) :: & 
-             i,            & ! horizontal indices
-             ntrcr,        & !
-             nbtrcr,       & !
-             narr
+          integer (kind=int_kind) :: i, ntrcr, nbtrcr
     
           character(len=*), parameter :: subname='(step_dyn_ridge)'
 
@@ -574,14 +642,14 @@ submodule (icedrv_main) icedrv_step
           ! Ridging
           !-----------------------------------------------------------------
 
-          narr = 1 + ncat * (3 + ntrcr) ! max number of state variable arrays  
+          !write(*,*) 'step_dyn_ridge: min/max rdg_conv = ', minval(rdg_conv), maxval(rdg_conv)
+          !write(*,*) 'step_dyn_ridge: min/max rdg_shear = ', minval(rdg_shear), maxval(rdg_shear)  
   
           do i = 1, nx
-  
-              call icepack_step_ridge (dt=dt,        ndtd=ndtd,                &
-                           nilyr=nilyr,              nslyr=nslyr,              &
-                           nblyr=nblyr,                                        &
-                           ncat=ncat,                hin_max=hin_max(:),       &
+              if(rdg_conv(i) > c0 .or. rdg_shear(i) > c0) then
+              call icepack_step_ridge (&
+                           dt=dt,                    ndtd=ndtd,                &
+                           hin_max=hin_max(:),                                 &
                            rdg_conv=rdg_conv(i),     rdg_shear=rdg_shear(i),   &
                            aicen=aicen(i,:),                                   &
                            trcrn=trcrn(i,1:ntrcr,:),                           &
@@ -595,18 +663,18 @@ submodule (icedrv_main) icedrv_step
                            dvirdgdt=dvirdgdt(i),     opening=opening(i),       &
                            fpond=fpond(i),                                     &
                            fresh=fresh(i),           fhocn=fhocn(i),           &
-                           n_aero=n_aero,                                      &
-                           faero_ocn=faero_ocn(i,:),                           &
+                           faero_ocn=faero_ocn(i,:), fiso_ocn=fiso_ocn(i,:),   &
                            aparticn=aparticn(i,:),   krdgn=krdgn(i,:),         &
                            aredistn=aredistn(i,:),   vredistn=vredistn(i,:),   &
                            dardg1ndt=dardg1ndt(i,:), dardg2ndt=dardg2ndt(i,:), &
                            dvirdgndt=dvirdgndt(i,:),                           &
                            araftn=araftn(i,:),       vraftn=vraftn(i,:),       &
                            aice=aice(i),             fsalt=fsalt(i),           &
-                           first_ice=first_ice(i,:), fzsal=fzsal(i),           &
-                           flux_bio=flux_bio(i,1:nbtrcr))
-
-          enddo 
+                           first_ice=first_ice(i,:),                           &
+                           flux_bio=flux_bio(i,1:nbtrcr),                      &
+                           Tf = Tf(i) )
+              endif
+          enddo ! i 
 
           call cut_off_icepack
   
@@ -615,6 +683,64 @@ submodule (icedrv_main) icedrv_step
               file=__FILE__, line=__LINE__)
  
       end subroutine step_dyn_ridge
+
+  !=======================================================================
+  !
+  ! Updates snow tracers
+  !
+  ! authors: Elizabeth C. Hunke, LANL
+  !          Nicole Jeffery, LANL
+  
+  subroutine step_snow (dt)
+    
+    use icepack_intfc, only: icepack_step_snow
+    
+    real (kind=dbl_kind), intent(in) :: dt        ! time step
+    
+    ! local variables
+    
+    integer (kind=int_kind) :: &
+         i, nt_smice, nt_smliq, nt_rsnw, nt_Tsfc, nt_qice, nt_sice, nt_qsno, &
+         nt_alvl, nt_vlvl, nt_rhos
+
+    character(len=*), parameter :: subname='(step_snow)'
+
+    !-----------------------------------------------------------------
+    ! query icepack values
+    !-----------------------------------------------------------------
+    
+    call icepack_query_tracer_indices( &
+         nt_smice_out=nt_smice, nt_smliq_out=nt_smliq, &
+         nt_rsnw_out=nt_rsnw, nt_Tsfc_out=nt_Tsfc, &
+         nt_qice_out=nt_qice, nt_sice_out=nt_sice, nt_qsno_out=nt_qsno, &
+         nt_alvl_out=nt_alvl, nt_vlvl_out=nt_vlvl, nt_rhos_out=nt_rhos)
+    call icepack_warnings_flush(nu_diag)
+    if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
+         file=__FILE__,line= __LINE__)
+    
+    !-----------------------------------------------------------------
+    ! Snow redistribution and metamorphosis
+    !-----------------------------------------------------------------
+
+    do i = 1, nx
+       call icepack_step_snow ( &
+            dt,                                     &
+            wind(i),            aice(i),            &
+            aicen(i,:),         vicen(i,:),         &
+            vsnon(i,:),         trcrn(i,nt_Tsfc,:), &
+            trcrn(i,nt_qice,:),    & ! top layer only
+            trcrn(i,nt_sice,:),    & ! top layer only
+            trcrn(i,nt_qsno:nt_qsno+nslyr-1,:),     &
+            trcrn(i,nt_alvl,:), trcrn(i,nt_vlvl,:), &
+            trcrn(i,nt_smice:nt_smice+nslyr-1,:),   &
+            trcrn(i,nt_smliq:nt_smliq+nslyr-1,:),   &
+            trcrn(i,nt_rsnw:nt_rsnw+nslyr-1,:),     &
+            trcrn(i,nt_rhos:nt_rhos+nslyr-1,:),     &
+            fresh(i),           fhocn(i),           &
+            fsloss(i),          fsnow(i))
+    enddo
+
+  end subroutine step_snow
 
 !=======================================================================
 !
@@ -628,33 +754,32 @@ submodule (icedrv_main) icedrv_step
 
           implicit none
     
-          real (kind=dbl_kind), intent(in) :: &
-             dt                 ! time step
+          real (kind=dbl_kind), intent(in) :: dt                 ! time step
     
           ! local variables
     
-          integer (kind=int_kind) :: &
-             i, n,   k ! horizontal indices
+          integer (kind=int_kind) :: i, n, k 
     
           integer (kind=int_kind) :: &
              max_aero, max_algae, nt_Tsfc, nt_alvl, &
              nt_apnd, nt_hpnd, nt_ipnd, nt_aero, nlt_chl_sw, &
-             ntrcr, nbtrcr_sw, nt_fbri
+             ntrcr, nbtrcr_sw, nt_fbri, nt_rsnw
     
           integer (kind=int_kind), dimension(:), allocatable :: &
              nlt_zaero_sw, nt_zaero, nt_bgc_N
     
           logical (kind=log_kind) :: &
-             tr_bgc_N, tr_zaero, tr_brine, dEdd_algae, modal_aero
+             tr_bgc_N, tr_zaero, tr_brine, snwgrain
     
-          real (kind=dbl_kind), dimension(ncat) :: &
-             fbri                 ! brine height to ice thickness
+          real (kind=dbl_kind), dimension(ncat) :: fbri                 ! brine height to ice thickness
     
           real(kind= dbl_kind), dimension(:,:), allocatable :: &
-             ztrcr_sw
+             rsnow,                                      & ! snow grain radius
+             ztrcr_sw                                      ! BGC tracers affecting radiation
     
           logical (kind=log_kind) :: &
-             l_print_point      ! flag for printing debugging information
+             l_print_point,                                  & ! flag for printing debugging information
+             dEdd_algae                                        ! from icepack
     
           character(len=*), parameter :: subname='(step_radiation)'
     
@@ -686,18 +811,20 @@ submodule (icedrv_main) icedrv_step
                nt_Tsfc_out=nt_Tsfc, nt_alvl_out=nt_alvl, nt_apnd_out=nt_apnd, &
                nt_hpnd_out=nt_hpnd, nt_ipnd_out=nt_ipnd, nt_aero_out=nt_aero, &
                nlt_chl_sw_out=nlt_chl_sw, nlt_zaero_sw_out=nlt_zaero_sw, &
+               nt_rsnw_out=nt_rsnw, &
                nt_fbri_out=nt_fbri, nt_zaero_out=nt_zaero, nt_bgc_N_out=nt_bgc_N)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
     
-          call icepack_query_parameters(dEdd_algae_out=dEdd_algae, modal_aero_out=modal_aero)
+          call icepack_query_parameters(dEdd_algae_out=dEdd_algae, snwgrain_out=snwgrain)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
     
           !-----------------------------------------------------------------
     
+          allocate(rsnow(nslyr,ncat))
           allocate(ztrcr_sw(nbtrcr_sw,ncat))
     
           l_print_point = .false.
@@ -705,16 +832,16 @@ submodule (icedrv_main) icedrv_step
           do i = 1, nx
     
              fbri(:) = c0
+             rsnow(:,:) = c0
              ztrcr_sw(:,:) = c0
              do n = 1, ncat
                if (tr_brine)  fbri(n) = trcrn(i,nt_fbri,n)
+               if (snwgrain) rsnow(:,n) = trcrn(i,nt_rsnw:nt_rsnw+nslyr-1,n)
              enddo
     
     
-             call icepack_step_radiation(dt=dt,         ncat=ncat,          &
-                             nblyr=nblyr,               nilyr=nilyr,        &
-                             nslyr=nslyr,               dEdd_algae=dEdd_algae,        &
-                             swgrid=swgrid(:),          igrid=igrid(:),     &
+             call icepack_step_radiation(&
+                             dt=dt,                                         &
                              fbri=fbri(:),                                  &
                              aicen=aicen(i,:),          vicen=vicen(i,:),   &
                              vsnon=vsnon(i,:),                              &
@@ -728,26 +855,26 @@ submodule (icedrv_main) icedrv_step
                              zaeron=trcrn(i,nt_zaero(1):nt_zaero(1)+n_zaero*(nblyr+3)-1,:), &
                              trcrn_bgcsw=ztrcr_sw,                          &
                              TLAT=lat_val(i),           TLON=lon_val(i),    &
-                             calendar_type=calendar_type,                   &
-                             days_per_year=days_per_year, sec=sec,          &
-                             nextsw_cday=nextsw_cday,   yday=yday,          &
-                             kaer_tab=kaer_tab,         kaer_bc_tab=kaer_bc_tab(:,:), &
-                             waer_tab=waer_tab,         waer_bc_tab=waer_bc_tab(:,:), &
-                             gaer_tab=gaer_tab,         gaer_bc_tab=gaer_bc_tab(:,:), &
-                             bcenh=bcenh(:,:,:),        modal_aero=modal_aero,    &
+                             sec=sec,                   yday=yday,                &
                              swvdr=swvdr(i),            swvdf=swvdf(i),           &
                              swidr=swidr(i),            swidf=swidf(i),           &
                              coszen=cos_zen(i),         fsnow=fsnow(i),           &
                              alvdrn=alvdrn(i,:),        alvdfn=alvdfn(i,:),       &
                              alidrn=alidrn(i,:),        alidfn=alidfn(i,:),       &
                              fswsfcn=fswsfcn(i,:),      fswintn=fswintn(i,:),     &
-                             fswthrun=fswthrun(i,:),    fswpenln=fswpenln(i,:,:), &
+                             fswthrun=fswthrun(i,:),                              &
+                             fswthrun_vdr=fswthrun_vdr(i,:),                      &
+                             fswthrun_vdf=fswthrun_vdf(i,:),                      &
+                             fswthrun_idr=fswthrun_idr(i,:),                      &
+                             fswthrun_idf=fswthrun_idf(i,:),                      &
+                             fswpenln=fswpenln(i,:,:),                            &
                              Sswabsn=Sswabsn(i,:,:),    Iswabsn=Iswabsn(i,:,:),   &
                              albicen=albicen(i,:),      albsnon=albsnon(i,:),     &
                              albpndn=albpndn(i,:),      apeffn=apeffn(i,:),       &
                              snowfracn=snowfracn(i,:),                            &
                              dhsn=dhsn(i,:),            ffracn=ffracn(i,:),       &
-                             l_print_point=l_print_point)
+                             rsnow=rsnow(:,:),                                    &
+                             l_print_point=l_print_point )
     
     
           if (dEdd_algae .and. (tr_zaero .or. tr_bgc_N)) then
@@ -763,6 +890,7 @@ submodule (icedrv_main) icedrv_step
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__, line=__LINE__)
     
+          deallocate(rsnow)
           deallocate(ztrcr_sw)
           deallocate(nlt_zaero_sw)
           deallocate(nt_zaero)
@@ -776,25 +904,25 @@ submodule (icedrv_main) icedrv_step
 ! Allows heat storage in ocean for uncoupled runs.
 !
 
-      subroutine ocean_mixed_layer (ice, dt)
+      subroutine ocean_mixed_layer (ice, mesh, dt)
 
-          use icepack_intfc, only: icepack_ocn_mixed_layer, icepack_atm_boundary
-          use mod_ice
+          use icepack_intfc, only: icepack_atm_boundary ! icepack_ocn_mixed_layer removed frank.kauker@awi.de
+          use icepack_orbital, only: compute_coszen
+          use MOD_ICE
+          use MOD_MESH
           
           implicit none
 
           type(t_ice), target, intent(inout) :: ice
+          type(t_mesh), target, intent(in) :: mesh
           
-          real (kind=dbl_kind), intent(in) :: &
-             dt      ! time step
+          real (kind=dbl_kind), intent(in) :: dt      ! time step
     
           ! local variables
     
-          integer (kind=int_kind) :: &
-             i           ! horizontal indices
+          integer (kind=int_kind) :: i           ! horizontal indices
     
-          real (kind=dbl_kind) :: &
-             albocn
+          real (kind=dbl_kind) :: albocn, coszen
     
           real (kind=dbl_kind), dimension(nx) :: &
              delt  , & ! potential temperature difference   (K)
@@ -803,6 +931,12 @@ submodule (icedrv_main) icedrv_step
              lhcoef    ! transfer coefficient for latent heat
     
           character(len=*), parameter :: subname='(ocean_mixed_layer)'
+          character (len=100) :: value
+          character (len=*), parameter :: fmt = "(f6.2)"
+
+          real(kind=WP), dimension(:,:), pointer :: geo_coord_nod2D
+
+          geo_coord_nod2D => mesh%geo_coord_nod2D
     
           !-----------------------------------------------------------------
           ! query icepack values
@@ -824,9 +958,8 @@ submodule (icedrv_main) icedrv_step
                                        uatm    = uatm(i),        &   
                                        vatm    = vatm(i),        &   
                                        wind    = wind(i),        &   
-                                       zlvl_t  = zlvl_t,         &   
-                                       zlvl_q  = zlvl_q,         &   
-                                       zlvl_v  = zlvl_v,         &   
+                                       zlvl    = zlvl_v,         &   
+                                       zlvs    = zlvl_s,         &   
                                        Qa      = Qa(i),          &     
                                        rhoa    = rhoa(i),        &
                                        strx    = strairx_ocn(i), & 
@@ -849,33 +982,45 @@ submodule (icedrv_main) icedrv_step
           ! For now, assume albedo = albocn in each spectral band.
           !-----------------------------------------------------------------
     
-          alvdr_ocn(:) = albocn
-          alidr_ocn(:) = albocn
-          alvdf_ocn(:) = albocn
-          alidf_ocn(:) = albocn
+          do i = 1, nx
+            if(open_water_albedo > 0)then
+               ! coszen=compute_solar_zenith_angle(yday, sec/3600., geo_coord_nod2D(1,i), geo_coord_nod2D(2,i))
+               ! if (mype==0)  print *, 'coszen 1:', coszen
+               call compute_coszen (geo_coord_nod2D(2,i), geo_coord_nod2D(1,i), yday, sec, coszen)
+               coszen=max(coszen, c0)
+               ! if (mype==0)  print *, 'coszen 2:', coszen
+               if(open_water_albedo > 1)then
+                  albocn=albw_briegleb(coszen)
+               else
+                  albocn=albw_taylor(coszen)
+               endif
+            endif
+            ! if (mype==0)  print *, 'albocn:', yday, sec, geo_coord_nod2D(1,i), geo_coord_nod2D(2,i), coszen, albocn
+
+            albocn2D(i) = albocn ! store albocn for diagnostics
     
           !-----------------------------------------------------------------
           ! Compute ocean fluxes and update SST
           !-----------------------------------------------------------------
     
-          do i = 1, nx
-             call ocn_mixed_layer_icepack( ice,                                             &
-                                           alvdr_ocn=alvdr_ocn(i),  swvdr=swvdr(i),         & 
-                                           alidr_ocn=alidr_ocn(i),  swidr=swidr(i),         &
-                                           alvdf_ocn=alvdf_ocn(i),  swvdf=swvdf(i),         &
-                                           alidf_ocn=alidf_ocn(i),  swidf=swidf(i),         &
-                                           flwout_ocn=flwout_ocn(i),sst=sst(i),             &
-                                           fsens_ocn=fsens_ocn(i),  shcoef=shcoef(i),       &
-                                           flat_ocn=flat_ocn(i),    lhcoef=lhcoef(i),       &
-                                           evap_ocn=evap_ocn(i),    flw=flw(i),             &
-                                           delt=delt(i),            delq=delq(i),           & 
-                                           aice=aice(i),            fhocn=fhocn(i),         &
-                                           fswthru=fswthru(i),      hmix=hmix(i),           &
-                                           Tf=Tf(i),                fresh=fresh(i),         &
-                                           frain=frain(i),          fsnow=fsnow(i),         &
-                                           fhocn_tot=fhocn_tot(i),  fresh_tot=fresh_tot(i), &
-                                           frzmlt=frzmlt(i),        fsalt=fsalt(i),         &
-                                           sss=sss(i)          ) 
+             call ocn_mixed_layer_icepack( &
+                              geo_coord_nod2D(:,i),    ice,                    &
+                              alvdr_ocn=albocn,        swvdr=swvdr(i),         & ! For now, assume albedo = albocn in each spectral band
+                              alidr_ocn=albocn,        swidr=swidr(i),         & ! For now, assume albedo = albocn in each spectral band
+                              alvdf_ocn=albocn,        swvdf=swvdf(i),         & ! For now, assume albedo = albocn in each spectral band
+                              alidf_ocn=albocn,        swidf=swidf(i),         & ! For now, assume albedo = albocn in each spectral band         &
+                              flwout_ocn=flwout_ocn(i),sst=sst(i),             &
+                              fsens_ocn=fsens_ocn(i),  shcoef=shcoef(i),       &
+                              flat_ocn=flat_ocn(i),    lhcoef=lhcoef(i),       &
+                              evap_ocn=evap_ocn(i),    flw=flw(i),             &
+                              delt=delt(i),            delq=delq(i),           & 
+                              aice=aice(i),            fhocn=fhocn(i),         &
+                              fswthru=fswthru(i),      hmix=hmix(i),           &
+                              Tf=Tf(i),                fresh=fresh(i),         &
+                              frain=frain(i),          fsnow=fsnow(i),         &
+                              fhocn_tot=fhocn_tot(i),  fresh_tot=fresh_tot(i), &
+                              frzmlt=frzmlt(i),        fsalt=fsalt(i),         &
+                              sss=sss(i)          ) 
           enddo                    ! i
     
           call icepack_warnings_flush(ice_stderr)
@@ -886,52 +1031,51 @@ submodule (icedrv_main) icedrv_step
 
 !=======================================================================
 
-      subroutine ocn_mixed_layer_icepack(ice,                   &
-                                         alvdr_ocn, swvdr,      &
-                                         alidr_ocn, swidr,      &
-                                         alvdf_ocn, swvdf,      &
-                                         alidf_ocn, swidf,      &
-                                         sst,       flwout_ocn, &
-                                         fsens_ocn, shcoef,     &
-                                         flat_ocn,  lhcoef,     &
-                                         evap_ocn,  flw,        &
-                                         delt,      delq,       &
-                                         aice,      fhocn,      &
-                                         fswthru,   hmix,       &
-                                         Tf,        fresh,      &
-                                         frain,     fsnow,      &
-                                         fhocn_tot, fresh_tot,  &
-                                         frzmlt,    fsalt,      &
-                                         sss)
+      subroutine ocn_mixed_layer_icepack(     &
+                  geo_coord_nod2D, ice,  &
+                  alvdr_ocn, swvdr,      &
+                  alidr_ocn, swidr,      &
+                  alvdf_ocn, swvdf,      &
+                  alidf_ocn, swidf,      &
+                  sst,       flwout_ocn, &
+                  fsens_ocn, shcoef,     &
+                  flat_ocn,  lhcoef,     &
+                  evap_ocn,  flw,        &
+                  delt,      delq,       &
+                  aice,      fhocn,      &
+                  fswthru,   hmix,       &
+                  Tf,        fresh,      &
+                  frain,     fsnow,      &
+                  fhocn_tot, fresh_tot,  &
+                  frzmlt,    fsalt,      &
+                  sss)
 
           use g_forcing_param,  only: use_virt_salt
-          use mod_ice
+          use MOD_ICE
           
           implicit none
+
+          integer (kind=int_kind) :: i
+
+          real (kind=dbl_kind), dimension(2), intent(in) :: geo_coord_nod2D
           
           real (kind=dbl_kind), intent(in) :: &
-             alvdr_ocn , & ! visible, direct   (fraction)
-             alidr_ocn , & ! near-ir, direct   (fraction)
-             alvdf_ocn , & ! visible, diffuse  (fraction)
-             alidf_ocn , & ! near-ir, diffuse  (fraction)
-             swvdr     , & ! sw down, visible, direct  (W/m^2)
-             swvdf     , & ! sw down, visible, diffuse (W/m^2)
-             swidr     , & ! sw down, near IR, direct  (W/m^2)
-             swidf     , & ! sw down, near IR, diffuse (W/m^2)
-             flw       , & ! incoming longwave radiation (W/m^2)
-             Tf        , & ! freezing temperature (C)
-             hmix      , & ! mixed layer depth (m)
-             delt      , & ! potential temperature difference   (K)
-             delq      , & ! specific humidity difference   (kg/kg)
-             shcoef    , & ! transfer coefficient for sensible heat
-             lhcoef    , & ! transfer coefficient for latent heat
-             fswthru   , & ! shortwave penetrating to ocean (W/m^2)
-             aice      , & ! ice area fraction
-             sst       , & ! sea surface temperature (C)
-             sss       , & ! sea surface salinity
-             frain     , & ! rainfall rate (kg/m^2/s)
-             fsnow     , & ! snowfall rate (kg/m^2/s)
-             fsalt         ! salt flux from ice to the ocean (kg/m^2/s) 
+            alvdr_ocn, alidr_ocn, alvdf_ocn, alidf_ocn, & ! visible/near-IR direct/diffusive open water albedo (fraction)
+            swvdr, swvdf, swidr, swidf,                 & ! visible/near-IR direct/diffusive sw down (W/m^2)
+            flw,                                        & ! incoming longwave radiation (W/m^2)
+            Tf,                                         & ! sea surface freezing temperature (C)
+            hmix,                                       & ! mixed layer depth (m)
+            delt,                                       & ! potential temperature difference   (K)
+            delq,                                       & ! specific humidity difference   (kg/kg)
+            shcoef,                                     & ! transfer coefficient for sensible heat
+            lhcoef,                                     & ! transfer coefficient for latent heat
+            fswthru,                                    & ! shortwave penetrating to ocean (W/m^2)
+            aice,                                       & ! ice area fraction
+            sst,                                        & ! sea surface temperature (C)
+            sss,                                        & ! sea surface salinity
+            frain,                                      & ! rainfall rate (kg/m^2/s)
+            fsnow,                                      & ! snowfall rate (kg/m^2/s)
+            fsalt                                         ! salt flux from ice to the ocean (kg/m^2/s) 
 
           real (kind=dbl_kind), intent(inout) :: &
              flwout_ocn, & ! outgoing longwave radiation (W/m^2)
@@ -944,8 +1088,7 @@ submodule (icedrv_main) icedrv_step
              fhocn_tot , & ! net total heat flux to ocean (W/m^2)
              fresh_tot     ! fresh total water flux to ocean (kg/m^2/s)
 
-          real (kind=dbl_kind), parameter :: &
-             frzmlt_max = c1000   ! max magnitude of frzmlt (W/m^2)
+          real (kind=dbl_kind), parameter :: frzmlt_max = c1000   ! max magnitude of frzmlt (W/m^2)
 
           real (kind=dbl_kind) :: &
              TsfK ,    &  ! surface temperature (K)
@@ -957,7 +1100,7 @@ submodule (icedrv_main) icedrv_step
              stefan_boltzmann, &
              ice_ref_salinity
 
-          character(len=*),parameter :: subname='(icepack_ocn_mixed_layer)'
+          character(len=*),parameter :: subname='(ocn_mixed_layer_icepack)'
           
           type(t_ice), target, intent(inout) :: ice  
           real(kind=WP), pointer  :: emiss_wat
@@ -968,7 +1111,7 @@ submodule (icedrv_main) icedrv_step
                                          ice_ref_salinity_out=ice_ref_salinity,  &
                                          Lvap_out=Lvap                           )
 
-          ! shortwave radiative flux ! Visible is absorbed by clorophil
+          ! shortwave radiative flux ! Visible is absorbed by chlorophyll
           ! afterwards
           swabs = (c1-alidr_ocn) * swidr  + (c1-alidf_ocn) * swidf + &
                   (c1-alvdr_ocn) * swvdr  + (c1-alvdf_ocn) * swvdf
@@ -988,9 +1131,11 @@ submodule (icedrv_main) icedrv_step
 
           ! Compute heat change due to exchange between ocean and atmosphere
 
-          fhocn_tot = fhocn + fswthru                                  &  ! these are *aice already
-                    + (fsens_ocn + flat_ocn + flwout_ocn + flw + swabs &
-                    + Lfresh*fsnow) * (c1-aice) + max(c0,frzmlt)*aice
+          fhocn_tot = fhocn + fswthru                                                          & ! fluxes through sea ice; these are *aice already
+                + (fsens_ocn + flat_ocn + flwout_ocn + flw + swabs + Lfresh*fsnow) * (c1-aice) & ! fluxes at open ocean
+                + max( c0, frzmlt) * aice                                                        ! if sst falls below Tf, frzmlt is positive -> ocean warming ???
+                                                                                                 ! I still do not know what the frzmlt term is good for
+                                                                                                 ! frank.kauker@awi.de
          
           if (use_virt_salt) then
              lfs_corr = fsalt/ice_ref_salinity/p001
@@ -1022,17 +1167,17 @@ submodule (icedrv_main) icedrv_step
 
 !=======================================================================
 
-      subroutine coupling_prep(ice, dt)
+      subroutine coupling_prep(ice, mesh, dt)
             
-          use mod_ice  
-          ! local variables
+          use MOD_ICE
+          use MOD_MESH
 
           implicit none
           
           type(t_ice), target, intent(inout) :: ice
+          type(t_mesh), target, intent(in) :: mesh    
     
-          real (kind=dbl_kind), intent(in) :: &
-             dt      ! time step
+          real (kind=dbl_kind), intent(in) :: dt      ! time step
     
           integer (kind=int_kind) :: &
              n           , & ! thickness category index
@@ -1062,7 +1207,7 @@ submodule (icedrv_main) icedrv_step
                 frzmlt_init  (i) = frzmlt(i)
              enddo
     
-             call ocean_mixed_layer (ice, dt) ! ocean surface fluxes and sst
+             call ocean_mixed_layer (ice, mesh, dt) ! ocean surface fluxes and sst
     
           !-----------------------------------------------------------------
           ! Aggregate albedos
@@ -1148,8 +1293,14 @@ submodule (icedrv_main) icedrv_step
       end subroutine coupling_prep
 
 !=======================================================================
+!
+! Calls drivers for physics components, some initialization, and output
+!
+!  author Elizabeth C. Hunke, LANL
+!
+! originally this routine is in icedrv_RunMod.F90
 
-      module subroutine step_icepack(ice, mesh, time_evp, time_advec, time_therm)
+      module subroutine step_icepack(flag_debug, ice, mesh, time_evp, time_advec, time_therm)
 
           use icepack_intfc,          only: icepack_ice_strength
           use g_config,               only: dt
@@ -1160,21 +1311,15 @@ submodule (icedrv_main) icedrv_step
           use par_support_module, only: par_abort
           implicit none
     
-          integer (kind=int_kind) :: &
-             k, i               ! for loop indexes
+          logical (kind=log_kind), intent(in) :: flag_debug
     
           logical (kind=log_kind) :: &
-             calc_Tsfc, skl_bgc, solve_zsal, z_tracers, tr_brine, &  ! from icepack
-             tr_fsd, wave_spec
+             calc_Tsfc, skl_bgc, z_tracers, tr_brine, &  ! from icepack
+             tr_fsd, wave_spec, snwgrain
          
-          real (kind=dbl_kind) :: &
-             offset,              &   ! d(age)/dt time offset
-             t1, t2, t3, t4
-
-          real (kind=dbl_kind), intent(out) :: &
-             time_therm,                       &
-             time_advec,                       &
-             time_evp
+          integer (kind=int_kind) :: k, i                              ! for loop indexes   
+          real (kind=dbl_kind) :: offset, t1, t2, t3, t4               ! d(age)/dt time offset
+          real (kind=dbl_kind), intent(out) :: time_therm, time_advec, time_evp
           
           type(t_ice), target, intent(inout) :: ice  
           type(t_mesh), target, intent(in) :: mesh    
@@ -1193,13 +1338,12 @@ submodule (icedrv_main) icedrv_step
           ! query Icepack values
           !-----------------------------------------------------------------
     
-          call icepack_query_parameters(skl_bgc_out=skl_bgc, z_tracers_out=z_tracers)
-          call icepack_query_parameters(solve_zsal_out=solve_zsal, calc_Tsfc_out=calc_Tsfc, &
-                                        wave_spec_out=wave_spec)
-          call icepack_query_tracer_flags(tr_brine_out=tr_brine, tr_fsd_out=tr_fsd)
-          call icepack_warnings_flush(ice_stderr)
-          if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
-              file=__FILE__,line= __LINE__)
+         if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call icepack_query_...'//achar(27)//'[0m'
+         call icepack_query_parameters(skl_bgc_out=skl_bgc, z_tracers_out=z_tracers, &
+               calc_Tsfc_out=calc_Tsfc, wave_spec_out=wave_spec, snwgrain_out=snwgrain)
+         call icepack_query_tracer_flags(tr_brine_out=tr_brine, tr_fsd_out=tr_fsd)
+         call icepack_warnings_flush(ice_stderr)
+         if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, file=__FILE__,line= __LINE__)
     
           ! TODO: Add appropriate timing
 
@@ -1207,6 +1351,7 @@ submodule (icedrv_main) icedrv_step
           ! copy variables from fesom2 (also ice velocities)
           !-----------------------------------------------------------------
 
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call fesom_to_icepack'//achar(27)//'[0m'
           call fesom_to_icepack(ice, mesh)
 
           !-----------------------------------------------------------------
@@ -1220,6 +1365,7 @@ submodule (icedrv_main) icedrv_step
           ! initialize diagnostics
           !-----------------------------------------------------------------
     
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_history'//achar(27)//'[0m'
           call init_history_therm
           call init_history_bgc
     
@@ -1227,19 +1373,25 @@ submodule (icedrv_main) icedrv_step
           ! Scale radiation fields
           !-----------------------------------------------------------------
     
-          if (calc_Tsfc) call prep_radiation ()
+          if (calc_Tsfc) then
+            if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call prep_radiation'//achar(27)//'[0m'
+            call prep_radiation ()
+          endif
     
           !-----------------------------------------------------------------
           ! thermodynamics and biogeochemistry
           !-----------------------------------------------------------------
     
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call step_therm1'//achar(27)//'[0m'
           call step_therm1     (dt) ! vertical thermodynamics
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call step_therm2'//achar(27)//'[0m'
           call step_therm2     (dt) ! ice thickness distribution thermo
     
           !-----------------------------------------------------------------
           ! clean up, update tendency diagnostics
           !-----------------------------------------------------------------
           offset = dt
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call update_state'//achar(27)//'[0m'
           call update_state (dt, daidtt, dvidtt, dagedtt, offset)
           
           !-----------------------------------------------------------------
@@ -1253,18 +1405,25 @@ submodule (icedrv_main) icedrv_step
           ! dynamics, transport, ridging
           !-----------------------------------------------------------------
     
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_history_dyn'//achar(27)//'[0m'
           call init_history_dyn
     
-          ! Compute sea-ice internal stress (immediately before EVP)
-          do i = 1, nx
-              call icepack_ice_strength(ncat,                     &
-                                        aice(i),     vice(i),     &
-                                        aice0(i),    aicen(i,:),  &
-                                        vicen(i,:),  strength(i))
-          end do   
-          ! wave fracture of the floe size distribution
-          ! note this is called outside of the dynamics subcycling loop
-          if (tr_fsd .and. wave_spec) call step_dyn_wave(dt)
+         ! not called in version 1.5.0 anymore frank.kauker@awi.de
+         ! Compute sea-ice internal stress (immediately before EVP)
+         !if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call icepack_ice_strength'//achar(27)//'[0m'
+         !do i = 1, nx
+         !   call icepack_ice_strength(ncat,                     &
+         !        aice(i),     vice(i),     &
+         !        aice0(i),    aicen(i,:),  &
+         !        vicen(i,:),  strength(i))
+         !end do
+
+         ! wave fracture of the floe size distribution
+         ! note this is called outside of the dynamics subcycling loop
+         if (tr_fsd .and. wave_spec) then
+            if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call step_dyn_wave'//achar(27)//'[0m'
+            call step_dyn_wave(dt)
+         endif
     
           do k = 1, ndtd
     
@@ -1276,10 +1435,13 @@ submodule (icedrv_main) icedrv_step
 
              select case (ice%whichEVP)
                 case (0)
+                   if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call EVPdynamics'//achar(27)//'[0m'
                    call EVPdynamics  (ice, p_partit, mesh)
                 case (1)
+                   if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call EVPdynamics_m'//achar(27)//'[0m'
                    call EVPdynamics_m(ice, p_partit, mesh)
                 case (2)
+                   if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call EVPdynamics_a'//achar(27)//'[0m'
                    call EVPdynamics_a(ice, p_partit, mesh)
                 case default
                    if (mype==0) write(*,*) 'A non existing EVP scheme specified!'
@@ -1294,6 +1456,7 @@ submodule (icedrv_main) icedrv_step
              ! update ice velocities
              !-----------------------------------------------------------------
 
+             if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call fesom_to_icepack'//achar(27)//'[0m'
              call fesom_to_icepack(ice, mesh)
 
              !-----------------------------------------------------------------
@@ -1301,7 +1464,7 @@ submodule (icedrv_main) icedrv_step
              !-----------------------------------------------------------------
 
              t2 = MPI_Wtime()
-
+             if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call tracer_advection_icepack'//achar(27)//'[0m'
              call tracer_advection_icepack(ice, mesh)
 
              t3 = MPI_Wtime()
@@ -1316,10 +1479,12 @@ submodule (icedrv_main) icedrv_step
              !-----------------------------------------------------------------
              ! ridging
              !-----------------------------------------------------------------
+             if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call step_dyn_ridge'//achar(27)//'[0m'
              call step_dyn_ridge (dt_dyn, ndtd)
      
              ! clean up, update tendency diagnostics
              offset = c0
+             if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call update_stat'//achar(27)//'[0m'
              call update_state (dt_dyn, daidtd, dvidtd, dagedtd, offset)
              
              !-----------------------------------------------------------------
@@ -1330,7 +1495,7 @@ submodule (icedrv_main) icedrv_step
              dhi_r_dt(:) = ( vice(:) - dhi_r_dt(:) ) / dt
              dhs_r_dt(:) = ( vsno(:) - dhs_r_dt(:) ) / dt
              
-          enddo
+          enddo  ! ndtd
           
           !-----------------------------------------------------------------
           ! total tendencies of thermodynamic and ridging needed by fesom
@@ -1340,16 +1505,27 @@ submodule (icedrv_main) icedrv_step
           dhs_dt(:) = dhs_r_dt(:) + dhs_t_dt(:)
           
           !-----------------------------------------------------------------
+          ! calculate advanced snow module aggregated variables
+          !-----------------------------------------------------------------
+
+          if (snwgrain) then
+             if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call snow_diagnostic'//achar(27)//'[0m'
+             call snow_diagnostic
+          endif
+
+          !-----------------------------------------------------------------
           ! albedo, shortwave radiation
           !-----------------------------------------------------------------
     
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call step_radiation'//achar(27)//'[0m'
           call step_radiation (dt)
     
           !-----------------------------------------------------------------
           ! get ready for coupling and the next time step
           !-----------------------------------------------------------------
     
-          call coupling_prep (ice, dt)
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call coupling_prep'//achar(27)//'[0m'
+          call coupling_prep (ice, mesh, dt)
 
           !-----------------------------------------------------------------
           ! icepack timing
@@ -1363,6 +1539,154 @@ submodule (icedrv_main) icedrv_step
           !time_evp   = c0
 
       end subroutine step_icepack
+
+!=======================================================================
+
+  subroutine snow_diagnostic
+
+    implicit none
+    
+    integer (kind=int_kind) :: k, i, n ! do loop indexes                                                                                    
+    integer (kind=int_kind) :: nt_rsnw, nt_rhos, nt_smice, nt_smliq
+
+    character(len=*), parameter :: subname='(snow_diagnostic)'
+
+    call icepack_query_tracer_indices( &
+         nt_rsnw_out=nt_rsnw, nt_rhos_out=nt_rhos, nt_smice_out=nt_smice, nt_smliq_out=nt_smliq)
+    call icepack_warnings_flush(ice_stderr)
+    if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
+         file=__FILE__,line= __LINE__)
+
+    do i = 1, nx
+       do k = 1, nslyr
+          do n = 1, ncat
+             if (vsnon(i,n) > c0) then
+                rsnwavg(i,k)  = rsnwavg(i,k) + trcrn(n,nt_rsnw +k-1,n) ! snow grain radius
+                rhosavg(i,k)  = rhosavg(i,k) + trcrn(n,nt_rhos +k-1,n) ! compacted snow density
+                smicetot(i,k) = smicetot(i,k) + trcrn(n,nt_smice+k-1,n) * vsnon(n,n)
+                smliqtot(i,k) = smliqtot(i,k) + trcrn(n,nt_smliq+k-1,n) * vsnon(n,n)
+             end if
+          end do
+          rsnwavg(i,k) = rsnwavg(i,k) / real(ncat,kind=dbl_kind) ! snow grain radius
+          rhosavg(i,k) = rhosavg(i,k) / real(ncat,kind=dbl_kind) ! compacted snow density
+       end do
+    end do ! i
+
+  end subroutine snow_diagnostic
+
+  !=======================================================================
+  
+  function compute_solar_zenith_angle(day_of_year, hour_utc, longitude, latitude) result(cos_zenith)
+    !-----------------------------------------------------------------------
+    ! Purpose: Compute the cosine of the solar zenith angle given the day of the year,
+    !          time in UTC, and geographic coordinates.
+    !
+    ! Inputs:
+    !   - day_of_year: Integer, day of the year (1 to 365 or 366)
+    !   - hour_utc: Real, time in UTC (decimal hours)
+    !   - longitude: Real, longitude in radians
+    !   - latitude: Real, latitude in radians
+    !
+    ! Output:
+    !   - cos_zenith: Real, cosine of the solar zenith angle
+    !
+    ! Notes:
+    !   - Based on standard solar position calculations
+    !   - Uses an approximation for solar declination
+    !
+    ! Written for Apache 2.0 licensed projects.
+    !-----------------------------------------------------------------------
+
+    use o_param, only: WP  ! Ensure precision consistency
+
+    implicit none
+
+    ! Input variables
+    
+    real(kind=WP), intent(in)  :: day_of_year
+    real(kind=WP), intent(in)  :: hour_utc
+    real(kind=WP), intent(in)  :: longitude, latitude
+
+    ! Output variable
+
+    real(kind=WP)              :: cos_zenith
+
+    ! Constants
+
+    real(kind=WP), parameter   :: PI = 3.141592653589793_WP
+    real(kind=WP), parameter   :: DEG_TO_RAD = PI / 180.0_WP
+    real(kind=WP), parameter   :: RAD_TO_DEG = 180.0_WP / PI
+
+    ! Computed values
+    
+    real(kind=WP)              :: solar_declination, hour_angle
+    real(kind=WP)              :: solar_fraction
+
+    ! Compute solar position parameters
+    
+    solar_fraction = 2.0_WP * PI * day_of_year / days_per_year
+
+    ! Approximate solar declination using Fourier terms
+
+    solar_declination = 0.006918_WP - 0.399912_WP * cos(solar_fraction) &
+                      + 0.070257_WP * sin(solar_fraction) &
+                      - 0.006758_WP * cos(2.0_WP * solar_fraction) &
+                      + 0.000907_WP * sin(2.0_WP * solar_fraction) &
+                      - 0.002697_WP * cos(3.0_WP * solar_fraction) &
+                      + 0.001480_WP * sin(3.0_WP * solar_fraction)
+
+    ! Compute hour angle (relative to noon, converted to radians)
+    
+    hour_angle = (hour_utc - 12.0_WP) * 15.0_WP * DEG_TO_RAD + longitude
+
+    ! Compute cosine of the solar zenith angle
+    
+    cos_zenith = sin(latitude) * sin(solar_declination) &
+               + cos(latitude) * cos(solar_declination) * cos(hour_angle)
+
+    ! Ensure cosine is non-negative (no below-horizon values)
+    
+    if (cos_zenith < 0.0_WP) cos_zenith = 0.0_WP
+
+  end function compute_solar_zenith_angle
+    
+    !=======================================================================
+
+    function albw_taylor(coszen)
+    !     purpose:  zenith depending open water albedo
+    !     method:   taylor et al. (1996)
+    !     author:   frank kauker
+    !     date:     26. april 2017
+    
+    use o_param, only: WP
+    implicit none
+
+    real(kind=WP), intent(in)  :: coszen
+    real(kind=WP) :: albw_taylor
+
+    albw_taylor = 0.037_WP/(1.1_WP * coszen**1.4_WP + 0.15_WP)
+
+    return
+  end function albw_taylor
+
+  !=======================================================================
+  
+  function albw_briegleb(coszen)
+    !     purpose:  zenith depending open water albedo
+    !     method:   briegleb et al. (1986)
+    !     author:   frank kauker
+    !     date:     26. april 2017
+
+    use o_param, only: WP
+    implicit none
+
+    real(kind=WP), intent(in)  :: coszen
+    real(kind=WP)              :: albw_briegleb
+
+    albw_briegleb = 0.026_WP/(1.1_WP * coszen**1.7_WP + 0.065_WP) + 0.15_WP * (coszen-1._WP)**2 * (coszen-0.5_WP)
+
+    return
+  end function albw_briegleb
 
 
 !=======================================================================

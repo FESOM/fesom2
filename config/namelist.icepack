@@ -42,6 +42,18 @@
     ndtd      = 1           ! dynamic time steps per thermodynamic time step
 /
 
+&setup_nml
+    hi_init_slab   = 2.0        !initial ice thickness for slab-initialized grid cell in m
+    hsno_init_slab = 0.0        !initial snow depth for slab-initialized grid cell in m
+    hbar_init_itd  = 3.0        !initial modal ice thickness for itd-initialized grid cell in m
+    hsno_init_itd  = 0.25       !initial snow depth for itd-initialized grid cell in m
+    sst_init       = -1.8       !initial ocean mixed layer temperature in C
+    cpl_bgc        = .false.    !couple bgc thru driver
+    conserv_check  = .false.    !check conservation
+    itd_area_min   = 1.e-11     !area below which ice is zapped
+    itd_mass_min   = 1.e-10     !mass below which ice is zapped
+/
+
 ! ============================================================================
 ! ICE THICKNESS CATEGORIES
 ! ============================================================================
@@ -62,7 +74,6 @@
     tr_iage      = .false.  ! ice age tracer
     tr_FY        = .false.  ! first-year ice area tracer
     tr_lvl       = .false.  ! level (undeformed) ice area and volume tracers
-    tr_pond_cesm = .false.  ! CESM melt pond scheme
     tr_pond_topo = .false.  ! topographic melt pond scheme
     tr_pond_lvl  = .false.  ! level-ice melt pond scheme (needs tr_lvl, forces hs0 = 0)
     tr_aero      = .false.  ! aerosol tracers (needs shortwave = 'dEdd')
@@ -75,11 +86,12 @@
 &thermo_nml
 ! --- Thickness Distribution and Thermodynamics Scheme ---
     kitd              = 1           ! ice thickness distribution: 0 = delta function, 1 = linear remapping
-    ktherm            = 1           ! thermodynamics: 1 = Bitz & Lipscomb (1999), 2 = mushy layer
+    ktherm            = 2           ! thermodynamics: 1 = Bitz & Lipscomb (1999), 2 = mushy layer
                                     ! ktherm = 1 expects tfrz_option = 'linear_salt',
                                     ! ktherm = 2 expects tfrz_option = 'mushy' and calc_Tsfc = .true.
     conduct           = 'bubbly'    ! ice thermal conductivity (ktherm = 1):
                                     !   'MU71' = Maykut & Untersteiner (1971), 'bubbly' = Pringle et al. (2007)
+    hi_min            = 0.01        ! minimum ice thickness allowed for thermo in m
 
 ! --- Mushy Layer Brine Drainage (ktherm = 2) ---
     a_rapid_mode      =  0.5e-3     ! brine channel diameter [m]
@@ -91,31 +103,65 @@
 
 ! --- Snow ---
     ksno              = 0.3         ! thermal conductivity of snow [W/(m K)]
+
+! ------------------------------------------------
+    Tliquidus_max     = -0.1d0      ! maximum liquidus temperature of mush (C)
+    floediam          = 300.0d0     ! effective floe diameter for lateral melt in m
+    hfrazilmin        = 0.05d0      ! min thickness of new frazil ice in m
+    tscale_pnd_drain  = 10.0d0      ! mushy pond macroscopic drainage timescale in days
 /
+
+! ============================================================================
+! SNOW
+! ============================================================================
+
+&snow_nml
+    snwredist       = 'none'        !snow redistribution scheme
+    snwgrain        = .false.       !snow grain metamorphosis
+    use_smliq_pnd   = .false.       !use liquid in snow for ponds
+    rsnw_fall       =  100.0        !radius of new snow (um)
+    rsnw_tmax       = 1500.0        !maximum snow radius (um)
+    rhosnew         =  100.0        !new snow density
+    rhosmin         =  100.0        !minimum snow density
+    rhosmax         =  450.0        !maximum snow density
+    windmin         =   10.0        !minimum wind speed to compact snow
+    drhosdwind      =   27.3        !wind compaction factor for snow
+    snwlvlfac       =    0.3        !fraction increase in bulk snow redistribution
+    snw_aging_table = 'test'        !internally generated dry metamorophsis lookup table for testing
+    snw_growth_wet  = 4.22e5        !overall magnitude of the wet metamorphism rate (not in namelist docs??)
+    drsnw_min       =  0.0          !unitless scaling of minimum snow grain growth rate
+    snwliq_max      =  0.033        !snow layer’s holding capacity, or irreducible saturation level
 
 ! ============================================================================
 ! SHORTWAVE RADIATION AND ALBEDO
 ! ============================================================================
 &shortwave_nml
 ! --- Scheme Selection ---
-    shortwave       = 'ccsm3'   ! shortwave scheme: 'ccsm3' (bulk albedo) or 'dEdd' (Delta-Eddington)
+    shortwave       = 'dEdd'    ! shortwave scheme: 'ccsm3' (bulk albedo) or 'dEdd' (Delta-Eddington)
     albedo_type     = 'ccsm3'   ! albedo parameterization with shortwave = 'ccsm3': 'ccsm3' or 'constant'
 
 ! --- Bulk Albedos (shortwave = 'ccsm3') ---
+    open_water_albedo = 2       ! 0=default; 1=taylor; 2=briegleb (0: constant, albocn; 1,2: zenith angle dependent)
+    albocn          = 0.06      ! only used if open_water_albedo = 1
     albicev         = 0.78      ! visible albedo of thick bare ice
     albicei         = 0.36      ! near-infrared albedo of thick bare ice
     albsnowv        = 0.98      ! visible albedo of cold snow
     albsnowi        = 0.70      ! near-infrared albedo of cold snow
-    albocn          = 0.1       ! ocean albedo
     ahmax           = 0.3       ! ice thickness above which the albedo is constant [m]
 
 ! --- Delta-Eddington Tuning (shortwave = 'dEdd') ---
     R_ice           = 0.        ! sea ice albedo tuning [standard deviations]
     R_pnd           = 0.        ! melt pond albedo tuning [standard deviations]
-    R_snw           = 1.5       ! snow grain radius tuning [standard deviations]
-    dT_mlt          = 1.5       ! temperature change that gives rsnw_mlt [deg C]
-    rsnw_mlt        = 1500.     ! maximum melting snow grain radius [micrometres]
+    R_snw           = 1.5       ! snow grain radius tuning [standard deviations]; not used if snwgrain=.true.
+    dT_mlt          = 1.5       ! temperature change that gives rsnw_mlt [deg C]; not used if snwgrain=.true.
+    rsnw_mlt        = 1500.     ! maximum melting snow grain radius [micrometres]; not used if snwgrain=.true.
     kalg            = 0.6       ! absorption coefficient for algae
+
+! ---------------------------------
+    sw_redist       = .false.   ! shortwave redistribution
+    sw_frac         = 0.9d0     ! fraction of shortwave redistribution
+    sw_dtemp        = 0.02d0    ! temperature from melt for sw_redist
+    snw_ssp_table   = 'test'    ! lookup table for dEdd_snicar_ad
 /
 
 ! ============================================================================
@@ -130,6 +176,7 @@
     rfracmin        = 0.15      ! minimum fraction of melt water added to ponds
     rfracmax        = 1.        ! maximum fraction of melt water added to ponds
     pndaspect       = 0.8       ! aspect ratio of pond changes (depth:area)
+    apnd_sl         = 0.27d0    ! equilibrium pond fraction for sealvl ponds
 /
 
 ! ============================================================================
@@ -138,23 +185,40 @@
 &forcing_nml
 ! --- Atmosphere-Ice Exchange ---
     formdrag        = .false.       ! calculate form drag (needs calc_strair and tr_lvl, not atmbndy = 'constant')
-    atmbndy         = 'default'     ! atmospheric boundary layer: 'default' (stability dependent) or 'constant'
+    atmbndy         = 'similarity'  ! atmospheric boundary layer: similarity-stability-based boundary layer, 
+                                    ! constant-constant-based boundary layer, 
+                                    ! mixed-stability-based, but constant for sensible+latent heatfluxes
     calc_strair     = .true.        ! calculate the wind stress in Icepack instead of reading it
     calc_Tsfc       = .true.        ! calculate the surface temperature in Icepack instead of reading it
     highfreq        = .false.       ! high-frequency atmosphere-ice coupling (Roberts et al. 2015)
     natmiter        = 5             ! number of iterations for the atmospheric boundary layer fluxes
-    emissivity      = 0.95          ! emissivity of snow and ice
+    emissivity      = 0.985         ! emissivity of snow and ice
 
 ! --- Ice-Ocean Exchange ---
+    atmiter_conv    = 0.0d0         ! convergence criteria for ustar
     ustar_min       = 0.0005        ! minimum friction velocity for the ice-ocean heat flux [m/s]
     fbot_xfer_type  = 'constant'    ! ice-ocean heat transfer coefficient: 'constant' or 'Cdn_ocn' (needs formdrag)
     update_ocn_f    = .true.        ! include frazil ice fluxes in the ocean flux fields
     l_mpond_fresh   = .false.       ! retain (topo) pond water until the ponds drain
-    tfrz_option     = 'linear_salt' ! seawater freezing temperature: 'minus1p8', 'linear_salt' or 'mushy'
+    tfrz_option     = 'mushy' ! seawater freezing temperature: 'minus1p8', 'linear_salt' or 'mushy'
     oceanmixed_ice  = .true.        ! active ocean mixed layer calculation in Icepack
+    calc_dragio     = .false.       ! if true, calculate dragio from iceruf_ocn and thickness_ocn_layer1
+    dragio          = 0.00536       ! drag coefficient for water on ice
 
 ! --- Waves ---
     wave_spec_type  = 'none'        ! wave spectrum for the floe size distribution: 'none', 'constant' or 'random'
+    wave_height_type= 'none'        !
+
+! -------------
+    cpl_frazil      = 'fresh_ice_correction' ! frazil water/salt fluxes are handled outside of Icepack
+    congel_freeze   = 'two-step'             ! immediately freeze congelation ice
+    ice_ref_salinity = 4.0                   !
+    saltflux_option = 'constant'             ! salt flux is referenced to a constant salinity
+    sss_fixed       = 34.0                   ! constant ocean mixed layer salinity in ppt
+    qdp_fixed       = 0.0                    ! constant oceanic heat flux convergence W/m^2
+    hmix_fixed      = 20.0                   ! constant ocean mixed layer depth in m
+    semi_implicit_Tsfc = .false.             ! surface temperature coupling option based on d(hf)/dTs
+    vapor_flux_correction = .false.          ! water vapor deposition/sublimation correction associated with an assumed temperature
 /
 
 ! ============================================================================
@@ -166,9 +230,32 @@
     krdg_redist     = 1         ! ridging redistribution function: 0 = Hibler (1980), 1 = exponential
     mu_rdg          = 3         ! e-folding scale of ridged ice [m^0.5] (krdg_redist = 1)
     Cf              = 17.       ! ratio of ridging work to change in potential energy (kstrength = 1)
-    P_star          = 27000.    ! ice strength parameter [N/m²] (kstrength = 0)
-    C_star          = 20.       ! ice strength decay constant [dimensionless] (kstrength = 0)
 /
+
+! ============================================================================
+! BIO-GEO-CHEMISTRY
+! ============================================================================
+&zbgc_nml
+    tr_brine        = .false.
+    tr_zaero        = .false.
+    modal_aero      = .false.
+    skl_bgc         = .false.
+    z_tracers       = .false.
+    dEdd_algae      = .false.
+    solve_zbgc      = .false.
+    bgc_flux_type   = 'Jin2006'
+    scale_bgc       = .false.
+    solve_zsal      = .false.
+    tr_bgc_Nit      = .false.
+    tr_bgc_C        = .false.
+    tr_bgc_chl      = .false.
+    tr_bgc_Am       = .false.
+    tr_bgc_Sil      = .false.
+    tr_bgc_DMS      = .false.
+    tr_bgc_PON      = .false.
+    tr_bgc_hum      = .false.
+    tr_bgc_DON      = .false.
+    tr_bgc_Fe       = .false.
 
 ! ============================================================================
 ! ICEPACK OUTPUT VARIABLES
@@ -179,37 +266,79 @@
 !   precision  = 4 (single precision) or 8 (double precision)
 ! Remove the leading '!' to enable a variable.
 ! ============================================================================
+
+&nml_listsize
+    io_listsize	    = 100
+/
+
 &nml_list_icepack
-io_list_icepack =  'aicen     ',1, 'm', 4, ! Sea ice concentration
-                   'vicen     ',1, 'm', 4, ! Volume per unit area of ice
-                   'vsnon     ',1, 'm', 4, ! Volume per unit area of snow
-                   !'Tsfcn     ',1, 'm', 4, ! Sea ice surf. temperature
-                   !'iagen     ',1, 'm', 4, ! Sea ice age
-                   !'FYn       ',1, 'm', 4, ! First year ice
-                   !'lvln      ',1, 'm', 4, ! Ridged sea ice area and volume
-                   !'pond_cesmn',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
-                   !'pond_topon',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
-                   !'pond_lvln ',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
-                   !'brinen    ',1, 'm', 4, ! Volume fraction of ice with dynamic salt
-                   !'qicen     ',1, 'm', 4, ! Sea ice enthalpy
-                   !'sicen     ',1, 'm', 4, ! Sea ice salinity
-                   !'qsnon     ',1, 'm', 4, ! Snow enthalpy
-                   ! Average over thicknes classes
-                   !'aice      ',1, 'm', 4, ! Sea ice concentration
-                   !'vice      ',1, 'm', 4, ! Volume per unit area of ice
-                   !'vsno      ',1, 'm', 4, ! Volume per unit area of snow
-                   !'Tsfc      ',1, 'm', 4, ! Sea ice surf. temperature
-                   !'iage      ',1, 'm', 4, ! Sea ice age
-                   !'FY        ',1, 'm', 4, ! First year ice
-                   !'lvl       ',1, 'm', 4, ! Ridged sea ice area and volume
-                   !'pond_cesm ',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
-                   !'pond_topo ',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
-                   !'pond_lvl  ',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
-                   !'brine     ',1, 'm', 4, ! Volume fraction of ice with dynamic salt
-                   !'qice      ',1, 'm', 4, ! Sea ice enthalpy
-                   !'sice      ',1, 'm', 4, ! Sea ice salinity
-                   !'qsno      ',1, 'm', 4, ! Snow enthalpy
-                   ! Other variables
-                   !'uvel      ',1, 'm', 4, ! x-component of sea ice velocity
-                   !'vvel      ',1, 'm', 4, ! y-component of sea ice velocity                   
+    io_list_icepack =  'aice      ',1, 'm', 4, ! Sea ice concentration
+                    !'vice      ',1, 'm', 4, ! Volume per unit area of ice
+                    'vsno      ',1, 'm', 4, ! Volume per unit area of snow
+                    'Tsfc      ',1, 'm', 4, ! Sea ice surface temperature
+                    'Tf        ',1, 'm', 4, ! Ice or snow surface freezing temperature
+                    'iage      ',1, 'm', 4, ! Sea ice age
+                    'rdg_conv  ',1, 'm', 4, ! Convergence term for ridging
+                    'rdg_shear ',1, 'm', 4, ! Shear term for ridging
+                    'fbot      ',1, 'm', 4, ! Net bottom heat flux
+                    'fsurf     ',1, 'm', 4, ! Net surface heat flux
+                    'fcondtop  ',1, 'm', 4, ! Ice/snow surface conductive flux
+                    'fcondbot  ',1, 'm', 4, ! Ice bottom heat conductive flux	      
+                    'fsens     ',1, 'm', 4, ! Surface sensible heat flux	 
+                    'flat      ',1, 'm', 4, ! Surface latent heat flux	     
+                    'fhocn     ',1, 'm', 4, ! Net heat flux into ocean
+                    'Tbot      ',1, 'm', 4, ! Ice bottom temperature
+                    'dsnow     ',1, 'm', 4, ! Change in snow_depth
+                    'congel    ',1, 'm', 4, ! Basal ice growth rate
+                    'snoice    ',1, 'm', 4, ! Snow ice formation rate
+                    'frazil    ',1, 'm', 4, ! Frazil ice growth rate
+                    'meltt     ',1, 'm', 4, ! Surface ice melt rate
+                    'meltb     ',1, 'm', 4, ! Bottom ice melt rate
+                    'melts     ',1, 'm', 4, ! Surface snow melt rate
+                    'meltl     ',1, 'm', 4, ! Lateral ice melt rate
+                    'rside     ',1, 'm', 4, ! Ice fraction lateral melt
+                    'daidtt    ',1, 'm', 4, ! Thermodynamic ice area tendency
+                    'dvidtt    ',1, 'm', 4, ! Thermodynamic ice volume tentendy
+                    'dagedtt   ',1, 'm', 4, ! Thermodynamic ice age tendency
+                    'mlt_onset ',1, 'm', 4, ! Day of year that surface melt begins
+                    'frz_onset ',1, 'm', 4, ! Day of year that freezing begins (congel or frazil)
+                    'albocn    ',1, 'm', 4, ! Open water albedo (only variable if open_water_albedo > 0)
+                    'albice    ',1, 'm', 4, ! Bare ice albedo
+                    'albsno    ',1, 'm', 4, ! Snow albedo
+                    'snowfrac  ',1, 'm', 4, ! Snow fraction used in radiation
+                    'apeff_ai  ',1, 'm', 4, ! Effective pond area used for radiation calculation
+                    'alvdr     ',1, 'm', 4, ! Visible, direct fraction of radiation
+                    'alvdf     ',1, 'm', 4, ! Visible, diffuse fraction of radiation
+                    'alidr     ',1, 'm', 4, ! Near-IR, direct fraction of radiation
+                    'alidf     ',1, 'm', 4, ! Near-IR, diffuse fraction of radiation
+                    'FY        ',1, 'm', 4, ! First year ice
+                    'lvl       ',1, 'm', 4, ! Level ice area and volume
+                    !'pond      ',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
+                    'brine     ',1, 'm', 4, ! Volume fraction of ice with dynamic salt
+                    'qice      ',1, 'm', 4, ! Sea ice enthalpy
+                    'sice      ',1, 'm', 4, ! Sea ice salinity
+                    'qsno      ',1, 'm', 4, ! Snow enthalpy
+                    'smice     ',1, 'm', 4, ! Ice mass in snow
+                    'smliq     ',1, 'm', 4, ! Liquid mass in snow
+                    'rhos      ',1, 'm', 4, ! Effective snow density
+                    'rsnw      ',1, 'm', 4, ! Snow grain radius
+                    'smicen    ',1, 'm', 4, ! Ice mass in snow in layer
+                    'smliqn    ',1, 'm', 4, ! Liquid mass in snow in layer
+                    'rhosn     ',1, 'm', 4, ! Effective snow density in layer
+                    'rsnwn     ',1, 'm', 4, ! Snow grain radius in layer
+                    'uvel      ',1, 'm', 4, ! x-component of sea ice velocity
+                    'vvel      ',1, 'm', 4, ! y-component of sea ice velocity
+            ! variables for each ice classe
+                    'aicen     ',1, 'm', 4, ! Sea ice concentration
+                    'vicen     ',1, 'm', 4, ! Volume per unit area of ice
+                    'vsnon     ',1, 'm', 4, ! Volume per unit area of snow
+                    'Tsfcn     ',1, 'm', 4, ! Sea ice surf. temperature
+                    'iagen     ',1, 'm', 4, ! Sea ice age
+                    'FYn       ',1, 'm', 4, ! First year ice
+                    'lvln      ',1, 'm', 4, ! Ridged sea ice area and volume
+                    !'pondn      ',1, 'm', 4, ! Melt ponds area, volume and refrozen lid thickness
+                    'brinen    ',1, 'm', 4, ! Volume fraction of ice with dynamic salt
+                    'qicen     ',1, 'm', 4, ! Sea ice enthalpy
+                    'sicen     ',1, 'm', 4, ! Sea ice salinity
+                    'qsnon     ',1, 'm', 4, ! Snow enthalpy                  
 /

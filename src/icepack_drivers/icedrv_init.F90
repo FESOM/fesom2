@@ -3,27 +3,18 @@
 ! This submodule initializes the icepack variables
 !
 ! Author: L. Zampieri ( lorenzo.zampieri@awi.de )
+! Adapted for Icepack 1.5.0 by F. Kauker (frank.kauker@awi.de)
 !
 !=======================================================================
 
       submodule (icedrv_main) icedrv_init
 
-      use icepack_intfc,    only: icepack_init_parameters
-      use icepack_intfc,    only: icepack_init_tracer_flags
-      use icepack_intfc,    only: icepack_init_tracer_sizes
-      use icepack_intfc,    only: icepack_init_tracer_indices
-      use icepack_intfc,    only: icepack_init_trcr
-      use icepack_intfc,    only: icepack_query_parameters
-      use icepack_intfc,    only: icepack_query_tracer_flags
-      use icepack_intfc,    only: icepack_query_tracer_sizes
-      use icepack_intfc,    only: icepack_query_tracer_indices
-      use icepack_intfc,    only: icepack_warnings_flush
-      use icepack_intfc,    only: icepack_warnings_aborted
-      use icepack_intfc,    only: icepack_write_tracer_flags
-      use icepack_intfc,    only: icepack_write_tracer_indices
-      use icepack_intfc,    only: icepack_write_tracer_sizes
-      use icepack_intfc,    only: icepack_init_wave
-      use icedrv_system,    only: icedrv_system_abort
+      use icepack_intfc, only: icepack_init_parameters, icepack_init_tracer_flags, icepack_init_tracer_sizes,    &
+         icepack_init_tracer_indices, icepack_init_enthalpy, icepack_query_parameters, icepack_query_tracer_flags, &
+         icepack_query_tracer_sizes, icepack_query_tracer_indices, icepack_warnings_flush,                     &
+         icepack_warnings_aborted, icepack_write_tracer_flags, icepack_write_tracer_indices,                   & 
+         icepack_write_tracer_sizes, icepack_init_wave
+      use icedrv_system, only: icedrv_system_abort
 
       contains
 
@@ -38,15 +29,11 @@
              k           , & ! vertical index
              it              ! tracer index
     
-          logical (kind=log_kind) :: &
-             heat_capacity   ! from icepack
-    
-          integer (kind=int_kind) :: ntrcr
-          logical (kind=log_kind) :: tr_iage, tr_FY, tr_lvl, tr_aero, tr_fsd
-          logical (kind=log_kind) :: tr_pond_cesm, tr_pond_lvl, tr_pond_topo
-          integer (kind=int_kind) :: nt_Tsfc, nt_sice, nt_qice, nt_qsno, nt_iage, nt_fy
-          integer (kind=int_kind) :: nt_alvl, nt_vlvl, nt_apnd, nt_hpnd, &
-                                     nt_ipnd, nt_aero, nt_fsd
+         logical (kind=log_kind) :: &
+            tr_iage, tr_FY, tr_lvl, tr_aero, tr_fsd, tr_iso, tr_snow, tr_pond_lvl, tr_pond_topo, tr_pond_sealvl
+         integer (kind=int_kind) :: &
+            ntrcr, nt_Tsfc, nt_sice, nt_qice, nt_qsno, nt_iage, nt_fy, nt_smice, nt_smliq, nt_rhos, &
+            nt_rsnw, nt_isosno, nt_isoice, nt_alvl, nt_vlvl, nt_apnd, nt_hpnd, nt_ipnd, nt_aero, nt_fsd
     
           character(len=*), parameter :: subname='(init_state)'
           type(t_tracer_data), intent(in), target  :: tracer
@@ -54,23 +41,24 @@
           !-----------------------------------------------------------------
           ! query Icepack values
           !-----------------------------------------------------------------
-    
-          !-----------------------------------------------------------------
-          ! query Icepack values
-          !-----------------------------------------------------------------
-    
-          call icepack_query_parameters(heat_capacity_out=heat_capacity)
+
           call icepack_query_tracer_sizes(ntrcr_out=ntrcr)
-          call icepack_query_tracer_flags(tr_iage_out=tr_iage,                 &
-               tr_FY_out=tr_FY, tr_lvl_out=tr_lvl, tr_aero_out=tr_aero,        &
-               tr_pond_cesm_out=tr_pond_cesm, tr_pond_lvl_out=tr_pond_lvl,     &
-               tr_pond_topo_out=tr_pond_topo, tr_fsd_out=tr_fsd)
+          call icepack_query_tracer_flags(tr_iage_out=tr_iage, &
+               tr_FY_out=tr_FY, tr_lvl_out=tr_lvl, tr_aero_out=tr_aero, &
+               tr_iso_out=tr_iso, tr_snow_out=tr_snow, &
+               tr_pond_lvl_out=tr_pond_lvl, &
+               tr_pond_topo_out=tr_pond_topo, &
+               tr_pond_sealvl_out=tr_pond_sealvl, tr_fsd_out=tr_fsd)
           call icepack_query_tracer_indices(nt_Tsfc_out=nt_Tsfc,               &
                nt_sice_out=nt_sice, nt_qice_out=nt_qice,                       &
                nt_qsno_out=nt_qsno, nt_iage_out=nt_iage, nt_fy_out=nt_fy,      &
                nt_alvl_out=nt_alvl, nt_vlvl_out=nt_vlvl,                       &
                nt_apnd_out=nt_apnd, nt_hpnd_out=nt_hpnd,                       &
-               nt_ipnd_out=nt_ipnd, nt_aero_out=nt_aero, nt_fsd_out=nt_fsd)
+               nt_ipnd_out=nt_ipnd, &
+               nt_smice_out=nt_smice, nt_smliq_out=nt_smliq, &
+               nt_rhos_out=nt_rhos, nt_rsnw_out=nt_rsnw, &
+               nt_isosno_out=nt_isosno, nt_isoice_out=nt_isoice, &
+               nt_aero_out=nt_aero, nt_fsd_out=nt_fsd)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
@@ -90,25 +78,6 @@
              call icedrv_system_abort(file=__FILE__,line=__LINE__)
           endif
     
-          if (.not.heat_capacity) then
-    
-             !write (nu_diag,*) 'WARNING - Zero-layer thermodynamics'
-    
-             if (nilyr > 1) then
-                write (nu_diag,*) 'nilyr =', nilyr
-                write (nu_diag,*)        &
-                     'Must have nilyr = 1 if ktherm = 0'
-                call icedrv_system_abort(file=__FILE__,line=__LINE__)
-             endif
-    
-             if (nslyr > 1) then
-                write (nu_diag,*) 'nslyr =', nslyr
-                write (nu_diag,*)        &
-                     'Must have nslyr = 1 if heat_capacity = F'
-                call icedrv_system_abort(file=__FILE__,line=__LINE__)
-             endif
-    
-          endif   ! heat_capacity = F
     
           !-----------------------------------------------------------------
           ! Set tracer types
@@ -126,25 +95,35 @@
           if (tr_FY)   trcr_depend(nt_FY)    = 0   ! area-weighted first-year ice area
           if (tr_lvl)  trcr_depend(nt_alvl)  = 0   ! level ice area
           if (tr_lvl)  trcr_depend(nt_vlvl)  = 1   ! level ice volume
-          if (tr_pond_cesm) then
-                       trcr_depend(nt_apnd)  = 0           ! melt pond area
-                       trcr_depend(nt_hpnd)  = 2+nt_apnd   ! melt pond depth
-          endif
           if (tr_pond_lvl) then
                        trcr_depend(nt_apnd)  = 2+nt_alvl   ! melt pond area
                        trcr_depend(nt_hpnd)  = 2+nt_apnd   ! melt pond depth
                        trcr_depend(nt_ipnd)  = 2+nt_apnd   ! refrozen pond lid
           endif
-          if (tr_pond_topo) then
+          if (tr_pond_topo .or. tr_pond_sealvl) then
                        trcr_depend(nt_apnd)  = 0           ! melt pond area
                        trcr_depend(nt_hpnd)  = 2+nt_apnd   ! melt pond depth
                        trcr_depend(nt_ipnd)  = 2+nt_apnd   ! refrozen pond lid
+          endif
+          if (tr_snow) then
+            do k = 1, nslyr
+               trcr_depend(nt_smice + k - 1) = 2          ! ice mass in snow
+               trcr_depend(nt_smliq + k - 1) = 2          ! liquid mass in snow
+               trcr_depend(nt_rhos  + k - 1) = 2          ! effective snow density
+               trcr_depend(nt_rsnw  + k - 1) = 2          ! snow radius
+            enddo
           endif
           if (tr_fsd) then
              do it = 1, nfsd
                 trcr_depend(nt_fsd + it - 1) = 0    ! area-weighted floe size distribution
              enddo
           endif
+         if (tr_iso) then  ! isotopes
+            do it = 1, n_iso
+               trcr_depend(nt_isosno) = 2          ! snow
+               trcr_depend(nt_isoice) = 1          ! ice
+            enddo
+         endif
           if (tr_aero) then ! volume-weighted aerosols
              do it = 1, n_aero
                 trcr_depend(nt_aero+(it-1)*4  ) = 2 ! snow
@@ -174,28 +153,24 @@
              nt_strata   (it,1) = 0
              nt_strata   (it,2) = 0
           enddo
-    
-          if (tr_pond_cesm) then
-             n_trcr_strata(nt_hpnd)   = 1       ! melt pond depth
-             nt_strata    (nt_hpnd,1) = nt_apnd ! on melt pond area
-          endif
-          if (tr_pond_lvl) then
-             n_trcr_strata(nt_apnd)   = 1       ! melt pond area
-             nt_strata    (nt_apnd,1) = nt_alvl ! on level ice area
-             n_trcr_strata(nt_hpnd)   = 2       ! melt pond depth
-             nt_strata    (nt_hpnd,2) = nt_apnd ! on melt pond area
-             nt_strata    (nt_hpnd,1) = nt_alvl ! on level ice area
-             n_trcr_strata(nt_ipnd)   = 2       ! refrozen pond lid
-             nt_strata    (nt_ipnd,2) = nt_apnd ! on melt pond area
-             nt_strata    (nt_ipnd,1) = nt_alvl ! on level ice area
-          endif
-          if (tr_pond_topo) then
-             n_trcr_strata(nt_hpnd)   = 1       ! melt pond depth
-             nt_strata    (nt_hpnd,1) = nt_apnd ! on melt pond area
-             n_trcr_strata(nt_ipnd)   = 1       ! refrozen pond lid
-             nt_strata    (nt_ipnd,1) = nt_apnd ! on melt pond area
-          endif
-    
+
+         if (tr_pond_lvl) then
+            n_trcr_strata(nt_apnd)   = 1       ! melt pond area
+            nt_strata    (nt_apnd,1) = nt_alvl ! on level ice area
+            n_trcr_strata(nt_hpnd)   = 2       ! melt pond depth
+            nt_strata    (nt_hpnd,2) = nt_apnd ! on melt pond area
+            nt_strata    (nt_hpnd,1) = nt_alvl ! on level ice area
+            n_trcr_strata(nt_ipnd)   = 2       ! refrozen pond lid
+            nt_strata    (nt_ipnd,2) = nt_apnd ! on melt pond area
+            nt_strata    (nt_ipnd,1) = nt_alvl ! on level ice area
+         endif
+         if (tr_pond_topo .or. tr_pond_sealvl) then
+            n_trcr_strata(nt_hpnd)   = 1       ! melt pond depth
+            nt_strata    (nt_hpnd,1) = nt_apnd ! on melt pond area
+            n_trcr_strata(nt_ipnd)   = 1       ! refrozen pond lid
+            nt_strata    (nt_ipnd,1) = nt_apnd ! on melt pond area
+         endif
+         
           !-----------------------------------------------------------------
           ! Set state variables
           !-----------------------------------------------------------------
@@ -208,7 +183,7 @@
 
       subroutine init_coupler_flux()
 
-          use icepack_intfc, only: icepack_liquidus_temperature
+          use icepack_intfc, only: icepack_sea_freezing_temperature ! icepack_liquidus_temperature frank.kauker@awi.de
 
           implicit none    
     
@@ -245,10 +220,9 @@
           !-----------------------------------------------------------------
           ! fluxes received from atmosphere
           !-----------------------------------------------------------------
-          zlvl_t    = c10                ! atm level height for temperature (m)
-          zlvl_q    = c10                ! atm level height for humidity    (m)
-          zlvl_v    = c10                ! atm level height for wind        (m)
-        
+
+          zlvl_s    = c2                 ! atm level height for scalars (temperature, humidity) (m)
+          zlvl_v    = c10                ! atm level height for wind (m)
           rhoa  (:) = 1.3_dbl_kind       ! air density (kg/m^3)
           uatm  (:) = c5                 ! wind velocity    (m/s)
           vatm  (:) = c5
@@ -275,6 +249,8 @@
     
           faero_atm    (:,:) = c0        ! aerosol deposition rate (kg/m2/s)
           flux_bio_atm (:,:) = c0        ! zaero and bio deposition rate (kg/m2/s)
+          Qa_iso(:,:) = c0            ! isotope specific humidity (kg/kg)
+          Qref_iso(:,:) = c0          ! 2m atm reference isotope spec humidity (kg/kg)
     
           !-----------------------------------------------------------------
           ! fluxes received from ocean
@@ -283,19 +259,27 @@
           uocn   (:) = c0              ! surface ocean currents (m/s)
           vocn   (:) = c0
           frzmlt (:) = c0              ! freezing/melting potential (W/m^2)
-          sss    (:) = 34.0_dbl_kind   ! sea surface salinity (ppt)
-          sst    (:) = -1.8_dbl_kind   ! sea surface temperature (C)
+          sss    (:) = sss_fixed       ! sea surface salinity (ppt)
+          sst    (:) = sst_init        ! sea surface temperature (C)
           sstdat (:) = sst(:)          ! sea surface temperature (C)
+          ! water isotopes from ocean                                                                                                                         
+          HDO_ocn(:) = c0
+          H2_16O_ocn(:) = c0
+          H2_18O_ocn(:) = c0
     
           do i = 1, nx
-             Tf (i) = icepack_liquidus_temperature(sss(i)) ! freezing temp (C)
+             Tf (i) = icepack_sea_freezing_temperature(sss(i)) ! sea surface freezing temp - deg C
           enddo
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
     
-          qdp     (:) = c0             ! deep ocean heat flux (W/m^2)
-          hmix    (:) = c20            ! ocean mixed layer depth
+          qdp(:) = qdp_fixed           ! deep ocean heat flux (W/m^2)
+          hmix(:) = hmix_fixed         ! ocean mixed layer depth
+          ! water isotopes
+          HDO_ocn(:) = c0              ! seawater concentration of HDO (kg/kg)
+          H2_16O_ocn(:) = c0           ! seawater concentration of H2_16O (kg/kg)
+          H2_18O_ocn(:) = c0           ! seawater concentration of H2_18O (kg/kg)  
     
           !-----------------------------------------------------------------
           ! fluxes sent to atmosphere
@@ -332,6 +316,10 @@
           fhocn    (:) = c0
           fhocn_tot(:) = c0
           fswthru  (:) = c0
+          fswthru_vdr(:) = c0  ! vis dir shortwave penetrating to ocean (W/m^2)
+          fswthru_vdf(:) = c0  ! vis dif shortwave penetrating to ocean (W/m^2)
+          fswthru_idr(:) = c0  ! nir dir shortwave penetrating to ocean (W/m^2)
+          fswthru_idf(:) = c0  ! nir dif shortwave penetrating to ocean (W/m^2)  
           flux_bio(:,:) = c0 ! bgc
           fnit    (:) = c0
           fsil    (:) = c0
@@ -414,11 +402,10 @@
           ! query Icepack values
           !-----------------------------------------------------------------
     
-          call icepack_query_parameters(formdrag_out=formdrag)
+          call icepack_query_parameters(formdrag_out=formdrag, dragio_out=dragio, &
+               vonkar_out=vonkar, zref_out=zref, iceruf_out=iceruf)
           call icepack_query_tracer_flags(tr_iage_out=tr_iage)
           call icepack_query_tracer_indices(nt_iage_out=nt_iage)
-          call icepack_query_parameters(dragio_out=dragio, &
-               vonkar_out=vonkar, zref_out=zref, iceruf_out=iceruf)
     
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
@@ -460,6 +447,13 @@
           apeff_ai (:) = c0
           snowfrac (:) = c0
           frazil_diag (:) = c0
+          dpnd_flush  (:) = c0
+          dpnd_expon  (:) = c0
+          dpnd_freebd (:) = c0
+          dpnd_initial(:) = c0
+          dpnd_dlid   (:) = c0
+          dpnd_melt   (:) = c0
+          dpnd_ridge  (:) = c0
     
           ! drag coefficients are computed prior to the atmo_boundary call,
           ! during the thermodynamics section
@@ -572,8 +566,8 @@
 !=======================================================================
 
       subroutine init_thermo_vertical()
- 
-          use icepack_intfc,        only: icepack_init_thermo
+       ! originally in icedrv_init_column.F90
+       use icepack_intfc, only: icepack_init_salinity
 
           implicit none
 
@@ -591,7 +585,7 @@
           !-----------------------------------------------------------------
     
           call icepack_query_parameters(depressT_out=depressT)
-          call icepack_init_thermo(nilyr=nilyr, sprofile=sprofile)
+          call icepack_init_salinity(sprofile=sprofile)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__, line=__LINE__)
@@ -608,12 +602,14 @@
              enddo ! k
           enddo    ! i
 
-          if (mype==0) write(nu_diag,*) 'Maximum and minimum sea ice salinity' 
-          if (mype==0) write(nu_diag,*) maxval(salinz), minval(salinz)
+          !write(nu_diag,*) 'icedrv.init_thermo_vertical: Max/Min mixed layer temperature = ', maxval(Tmltz), minval(Tmltz)
+          !write(nu_diag,*) 'icedrv.init_thermo_vertical: Max/Min sea ice salinity = ', maxval(salinz), minval(salinz)
 
       end subroutine init_thermo_vertical
 
-!=======================================================================
+  !=======================================================================
+  !  Initialize shortwave - originally in icedrv_init_column.F90 (fkauker@awi.de)
+  !=======================================================================
 
       subroutine init_shortwave()
 
@@ -622,6 +618,7 @@
           use icepack_intfc,     only: icepack_max_algae
           use icepack_intfc,     only: icepack_init_orbit
           use g_config,          only: dt
+          use icepack_shortwave, only: icepack_init_radiation
 
           implicit none
 
@@ -632,17 +629,19 @@
              netsw            ! flag for shortwave radiation presence
           logical (kind=log_kind) :: &
              l_print_point, & ! flag to print designated grid point diagnostics
-             dEdd_algae,    & ! from icepack
-             modal_aero       ! from icepack
+             dEdd_algae,    & ! BGC - radiation interactions
+             modal_aero,    & ! from icepack
+             snwgrain         ! use variable snow grain sized
           character (len=char_len) :: &
-             shortwave        ! from icepack
+             shortwave        ! shortwave formulation
           real (kind=dbl_kind), dimension(ncat) :: &
              fbri             ! brine height to ice thickness
           real (kind=dbl_kind), allocatable, dimension(:,:) :: &
-             ztrcr_sw
+             rsnow        , & ! snow grain radius
+             ztrcr_sw         ! BGC tracers affecting radiation
           logical (kind=log_kind) :: tr_brine, tr_zaero, tr_bgc_N
           integer (kind=int_kind) :: nt_alvl, nt_apnd, nt_hpnd, nt_ipnd, nt_aero, &
-             nt_fbri, nt_tsfc, ntrcr, nbtrcr_sw, nlt_chl_sw
+             nt_fbri, nt_tsfc, nt_rsnw, ntrcr, nbtrcr_sw, nlt_chl_sw
           integer (kind=int_kind), dimension(icepack_max_aero) :: nlt_zaero_sw
           integer (kind=int_kind), dimension(icepack_max_aero) :: nt_zaero
           integer (kind=int_kind), dimension(icepack_max_algae) :: nt_bgc_N
@@ -653,20 +652,19 @@
           ! query Icepack values
           !-----------------------------------------------------------------
     
-             call icepack_query_parameters(puny_out=puny)
-             call icepack_query_parameters(shortwave_out=shortwave)
-             call icepack_query_parameters(dEdd_algae_out=dEdd_algae)
-             call icepack_query_parameters(modal_aero_out=modal_aero)
-             call icepack_query_tracer_sizes(ntrcr_out=ntrcr, &
-                  nbtrcr_sw_out=nbtrcr_sw)
-             call icepack_query_tracer_flags(tr_brine_out=tr_brine, &
-                  tr_zaero_out=tr_zaero, tr_bgc_N_out=tr_bgc_N)
-             call icepack_query_tracer_indices(nt_alvl_out=nt_alvl, &
-                  nt_apnd_out=nt_apnd, nt_hpnd_out=nt_hpnd, &
-                  nt_ipnd_out=nt_ipnd, nt_aero_out=nt_aero, &
-                  nt_fbri_out=nt_fbri, nt_tsfc_out=nt_tsfc, &
-                  nt_bgc_N_out=nt_bgc_N, nt_zaero_out=nt_zaero, &
-                  nlt_chl_sw_out=nlt_chl_sw, nlt_zaero_sw_out=nlt_zaero_sw)
+            call icepack_query_parameters( &
+                  puny_out=puny, shortwave_out=shortwave, dEdd_algae_out=dEdd_algae, &
+                  modal_aero_out=modal_aero, snwgrain_out=snwgrain)
+            call icepack_query_tracer_sizes( &
+                  ntrcr_out=ntrcr, nbtrcr_sw_out=nbtrcr_sw)
+            call icepack_query_tracer_flags( &
+                  tr_brine_out=tr_brine, tr_zaero_out=tr_zaero, tr_bgc_N_out=tr_bgc_N)
+            call icepack_query_tracer_indices( &
+                  nt_alvl_out=nt_alvl, nt_apnd_out=nt_apnd, nt_hpnd_out=nt_hpnd, &
+                  nt_ipnd_out=nt_ipnd, nt_aero_out=nt_aero, nt_fbri_out=nt_fbri, &
+                  nt_tsfc_out=nt_tsfc, nt_rsnw_out=nt_rsnw, nt_bgc_N_out=nt_bgc_N, &
+                  nt_zaero_out=nt_zaero, nlt_chl_sw_out=nlt_chl_sw, nlt_zaero_sw_out=nlt_zaero_sw)
+             
              call icepack_warnings_flush(ice_stderr)
              if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
                  file=__FILE__,line= __LINE__)
@@ -675,6 +673,7 @@
           ! Initialize
           !-----------------------------------------------------------------
     
+             allocate(rsnow(nslyr,ncat))
              allocate(ztrcr_sw(nbtrcr_sw, ncat))
     
              fswpenln(:,:,:) = c0
@@ -707,11 +706,15 @@
                    fswsfcn(i,n) = c0
                    fswintn(i,n) = c0
                    fswthrun(i,n) = c0
+                   fswthrun_vdr(i,n) = c0
+                   fswthrun_vdf(i,n) = c0
+                   fswthrun_idr(i,n) = c0
+                   fswthrun_idf(i,n) = c0 
                 enddo   ! ncat
 
              enddo ! nx
 
-             do i = 1, nx
+             !do i = 1, nx ! why loop starts here? fkauker@awi.de
     
                 if (trim(shortwave) == 'dEdd') then ! delta Eddington
     
@@ -720,59 +723,71 @@
                    call icepack_warnings_flush(ice_stderr)
                    call icepack_init_orbit()
                    call icepack_warnings_flush(ice_stderr)
-                   if (icepack_warnings_aborted()) &
-                      call icedrv_system_abort(i, istep1, subname, __FILE__,__LINE__)
-                endif
+
+                   ! if (icepack_warnings_aborted()) call icedrv_system_abort(i, istep1, subname, __FILE__,__LINE__) - istep1 is unused frank.kauker@awi.de
+#ifndef __icepack       
+      if (trim(shortwave) == 'dEdd_snicar_ad') then
+         call icepack_init_parameters(snw_ssp_table_in=snw_ssp_table)
+         call icepack_warnings_flush(nu_diag)
+
+         if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
+               file=__FILE__,line= __LINE__)
+      endif
+#endif
+                endif ! dEdd
     
-                fbri(:) = c0
-                ztrcr_sw(:,:) = c0
-                do n = 1, ncat
-                   if (tr_brine)  fbri(n) = trcrn(i,nt_fbri,n)
-                enddo
+    call icepack_init_radiation()
+    call icepack_warnings_flush(nu_diag)
+    if (icepack_warnings_aborted(subname)) then
+       call icedrv_system_abort(file=__FILE__,line=__LINE__)
+    endif
+       
+    do i = 1, nx
+       fbri(:) = c0
+       rsnow    (:,:) = c0
+       ztrcr_sw(:,:) = c0
+       do n = 1, ncat
+          if (tr_brine)  fbri(n) = trcrn(i,nt_fbri,n)
+          if (snwgrain) rsnow (:,n) = trcrn(i,nt_rsnw:nt_rsnw+nslyr-1,n)
+       enddo
     
-                call icepack_step_radiation (                      &
-                             dt=dt,           ncat=ncat,           &
-                             nblyr=nblyr,                          &
-                             nilyr=nilyr,     nslyr=nslyr,         &
-                             dEdd_algae=dEdd_algae,                &
-                             swgrid=swgrid(:),                     &
-                             igrid=igrid(:),                       &
-                             fbri=fbri(:),                         &
-                             aicen=aicen(i,:),                     &
-                             vicen=vicen(i,:),                     &
-                             vsnon=vsnon(i,:),                     &
-                             Tsfcn=trcrn(i,nt_Tsfc,:),             &
-                             alvln=trcrn(i,nt_alvl,:),             &
-                             apndn=trcrn(i,nt_apnd,:),             &
-                             hpndn=trcrn(i,nt_hpnd,:),             &
-                             ipndn=trcrn(i,nt_ipnd,:),             &
-                             aeron=trcrn(i,nt_aero:nt_aero+4*n_aero-1,:),                   &
-                             bgcNn=trcrn(i,nt_bgc_N(1):nt_bgc_N(1)+n_algae*(nblyr+3)-1,:),  &
-                             zaeron=trcrn(i,nt_zaero(1):nt_zaero(1)+n_zaero*(nblyr+3)-1,:), &
-                             trcrn_bgcsw=ztrcr_sw,                 &
-                             TLAT=lat_val(i), TLON=lon_val(i),     &
-                             calendar_type=calendar_type,          &
-                             days_per_year=days_per_year,          &
-                             nextsw_cday=nextsw_cday, yday=yday, sec=sec,      &
-                             kaer_tab=kaer_tab, kaer_bc_tab=kaer_bc_tab(:,:),  &
-                             waer_tab=waer_tab, waer_bc_tab=waer_bc_tab(:,:),  &
-                             gaer_tab=gaer_tab, gaer_bc_tab=gaer_bc_tab(:,:),  &
-                             bcenh=bcenh(:,:,:),                               &
-                             modal_aero=modal_aero,                            &
-                             swvdr=swvdr(i),         swvdf=swvdf(i),           &
-                             swidr=swidr(i),         swidf=swidf(i),           &
-                             coszen=cos_zen(i),       fsnow=fsnow(i),          &
-                             alvdrn=alvdrn(i,:),     alvdfn=alvdfn(i,:),       &
-                             alidrn=alidrn(i,:),     alidfn=alidfn(i,:),       &
-                             fswsfcn=fswsfcn(i,:),   fswintn=fswintn(i,:),     &
-                             fswthrun=fswthrun(i,:), fswpenln=fswpenln(i,:,:), &
-                             Sswabsn=Sswabsn(i,:,:), Iswabsn=Iswabsn(i,:,:),   &
-                             albicen=albicen(i,:),   albsnon=albsnon(i,:),     &
-                             albpndn=albpndn(i,:),   apeffn=apeffn(i,:),       &
-                             snowfracn=snowfracn(i,:),                         &
-                             dhsn=dhsn(i,:),         ffracn=ffracn(i,:),       &
-                             l_print_point=l_print_point,                      &
-                             initonly = .true.)
+         call icepack_step_radiation (                  &
+                  dt=dt,                                &
+                  fbri=fbri(:),                         &
+                  aicen=aicen(i,:),                     &
+                  vicen=vicen(i,:),                     &
+                  vsnon=vsnon(i,:),                     &
+                  Tsfcn=trcrn(i,nt_Tsfc,:),             &
+                  alvln=trcrn(i,nt_alvl,:),             &
+                  apndn=trcrn(i,nt_apnd,:),             &
+                  hpndn=trcrn(i,nt_hpnd,:),             &
+                  ipndn=trcrn(i,nt_ipnd,:),             &
+                  aeron=trcrn(i,nt_aero:nt_aero+4*n_aero-1,:), &
+                  bgcNn=trcrn(i,nt_bgc_N(1):nt_bgc_N(1)+n_algae*(nblyr+3)-1,:), &
+                  zaeron=trcrn(i,nt_zaero(1):nt_zaero(1)+n_zaero*(nblyr+3)-1,:), &
+                  trcrn_bgcsw=ztrcr_sw,                 &
+                  TLAT=lat_val(i), TLON=lon_val(i),     &
+                  yday=yday, sec=sec,                   &
+                  swvdr=swvdr(i),         swvdf=swvdf(i),           &
+                  swidr=swidr(i),         swidf=swidf(i),           &
+                  coszen=cos_zen(i),      fsnow=fsnow(i),           &
+                  alvdrn=alvdrn(i,:),     alvdfn=alvdfn(i,:),       &
+                  alidrn=alidrn(i,:),     alidfn=alidfn(i,:),       &
+                  fswsfcn=fswsfcn(i,:),   fswintn=fswintn(i,:),     &
+                  fswthrun=fswthrun(i,:),                           &
+                  fswthrun_vdr=fswthrun_vdr(i,:),                   &
+                  fswthrun_vdf=fswthrun_vdf(i,:),                   &
+                  fswthrun_idr=fswthrun_idr(i,:),                   &
+                  fswthrun_idf=fswthrun_idf(i,:),                   &
+                  fswpenln=fswpenln(i,:,:),                         &
+                  Sswabsn=Sswabsn(i,:,:), Iswabsn=Iswabsn(i,:,:),   &
+                  albicen=albicen(i,:),   albsnon=albsnon(i,:),     &
+                  albpndn=albpndn(i,:),   apeffn=apeffn(i,:),       &
+                  snowfracn=snowfracn(i,:),                         &
+                  dhsn=dhsn(i,:),         ffracn=ffracn(i,:),       &
+                  rsnow=rsnow(:,:),                                 &
+                  l_print_point=l_print_point,                      &
+                  initonly = .true.)
                 
                 call icepack_warnings_flush(ice_stderr)
                 if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
@@ -840,7 +855,8 @@
                                 + swidf(i)*(c1 - alidf_ai(i))
    
              enddo ! i
-    
+
+             deallocate(rsnow)
              deallocate(ztrcr_sw)
 
       end subroutine init_shortwave
@@ -910,7 +926,7 @@
 
 !=======================================================================
 
-      module subroutine init_icepack(ice, tracer, mesh)
+      module subroutine init_icepack(flag_debug, ice, tracer, mesh)
 
           use icepack_intfc, only: icepack_init_itd
           use icepack_intfc, only: icepack_init_itd_hist
@@ -923,19 +939,25 @@
     
           implicit none
     
+          logical (kind=log_kind), intent(in) :: flag_debug
           logical (kind=log_kind) :: &
-             tr_aero,   &   ! from icepack
-             tr_zaero,  &   ! from icepack
-             tr_fsd,    &   ! from icepack
-             wave_spec      ! from icepack
+            tr_lvl, tr_aero, tr_zaero, tr_fsd, wave_spec
+          integer (kind=int_kind) :: &
+            ntrcr, nt_Tsfc, nt_sice, nt_qice, nt_qsno
           character(len=*), parameter :: subname='(icedrv_initialize)'
           type(t_mesh),        intent(in), target :: mesh
           type(t_tracer_data), intent(in), target :: tracer
           type(t_ice), intent(inout), target :: ice
+
+          !----------------------------------------------------------------- 
+          ! query Icepack values
+          !-----------------------------------------------------------------
+
           call icepack_query_parameters(wave_spec_out=wave_spec)
-          call icepack_query_tracer_flags(tr_aero_out=tr_aero)
-          call icepack_query_tracer_flags(tr_zaero_out=tr_zaero)
-          call icepack_query_tracer_flags(tr_fsd_out=tr_fsd)
+          call icepack_query_tracer_flags( &
+            tr_lvl_out=tr_lvl, tr_aero_out=tr_aero, tr_zaero_out=tr_zaero, tr_fsd_out=tr_fsd )
+          call icepack_query_tracer_indices( &
+            nt_Tsfc_out=nt_Tsfc, nt_sice_out=nt_sice, nt_qice_out=nt_qice, nt_qsno_out=nt_qsno )
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
               file=__FILE__,line= __LINE__)
@@ -950,51 +972,48 @@
                  file=__FILE__,line= __LINE__)
           endif
     
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call set_grid_icepack'//achar(27)//'[0m'
           call set_grid_icepack(mesh)
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_advection_icepack'//achar(27)//'[0m'
           call init_advection_icepack(mesh)
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_coupler_flux'//achar(27)//'[0m'
           call init_coupler_flux                              ! initialize fluxes exchanged with coupler
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_thermo_vertical'//achar(27)//'[0m'
           call init_thermo_vertical                           ! initialize vertical thermodynamics
-          call icepack_init_itd(ncat=ncat, hin_max=hin_max)   ! initialize the ice thickness distribution
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> icepack_init_itd'//achar(27)//'[0m'
+          call icepack_init_itd(hin_max=hin_max)   ! initialize the ice thickness distribution
           call icepack_warnings_flush(ice_stderr)
     
-          if (icepack_warnings_aborted(subname)) then
-             call icedrv_system_abort(file=__FILE__,line=__LINE__)
-          endif
+          if (icepack_warnings_aborted(subname)) &
+            call icedrv_system_abort(file=__FILE__,line=__LINE__)
     
           if (mype==0) then  
-             call icepack_init_itd_hist(ncat=ncat, hin_max=hin_max, c_hi_range=c_hi_range) ! output
+             call icepack_init_itd_hist(hin_max=hin_max, c_hi_range=c_hi_range) ! output
              call icepack_warnings_flush(nu_diag)
              if (icepack_warnings_aborted(subname)) &
                 call icedrv_system_abort(file=__FILE__,line=__LINE__)
           end if
         
           if (tr_fsd) then
-             call icepack_init_fsd_bounds(   &
-                nfsd=nfsd,                   &  ! floe size distribution
-                floe_rad_l=floe_rad_l,       &  ! fsd size lower bound in m (radius)
-                floe_rad_c=floe_rad_c,       &  ! fsd size bin centre in m (radius)
-                floe_binwidth=floe_binwidth, &  ! fsd size bin width in m (radius)
-                c_fsd_range=c_fsd_range)        ! string for history output
+             call icepack_init_fsd_bounds(floe_rad_c_out=floe_rad_c,  write_diags=.true. )
              call icepack_warnings_flush(ice_stderr)
              if (icepack_warnings_aborted(subname)) then
                 call icedrv_system_abort(file=__FILE__,line=__LINE__)
              endif
           endif
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_fsd'//achar(27)//'[0m'
           call init_fsd
-
-          call fesom_to_icepack(ice, mesh)    
-          call init_state(tracer)   ! initialize the ice state
-          call init_history_therm   ! initialize thermo history variables
-
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_state'//achar(27)//'[0m'
+          call init_state(tracer)      ! initialize the ice state
+          call init_history_therm      ! initialize thermo history variables
+         
           if (tr_fsd .and. wave_spec) call init_wave_spec    ! wave spectrum in ice
           if (tr_aero .or. tr_zaero)  call init_faero        ! default aerosols values
-    
+         
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_shortwave'//achar(27)//'[0m'
           call init_shortwave    ! initialize radiative transfer using current swdn
+          if (flag_debug .and. mype==0)  print *, achar(27)//'[36m'//'     --> call init_flux_atm_ocn'//achar(27)//'[0m'
           call init_flux_atm_ocn    ! initialize atmosphere, ocean fluxes
-
-      if (mype==0) write(*,*) maxval(aicen), minval(aicen)
-      if (mype==0) write(*,*) maxval(vicen), minval(vicen)
-      if (mype==0) write(*,*) maxval(trcrn(:,2:5,:)), minval(trcrn(:,2:5,:))
 
       end subroutine init_icepack
 
@@ -1019,7 +1038,7 @@
     
           real (kind=dbl_kind) :: &
              Tsfc, sum, hbar, &
-             rhos, Lfresh, puny
+             rhos, Lfresh, puny, rsnw_fall
     
           real (kind=dbl_kind), dimension(ncat) :: &
              ainit, hinit    ! initial area, thickness
@@ -1033,9 +1052,10 @@
           real (kind=dbl_kind), parameter :: &
              hsno_init = 0.25_dbl_kind   ! initial snow thickness (m)
     
-          logical (kind=log_kind) :: tr_brine, tr_lvl, tr_fsd
+          logical (kind=log_kind) :: tr_brine, tr_lvl, tr_fsd, tr_snow 
           integer (kind=int_kind) :: nt_Tsfc, nt_qice, nt_qsno, nt_sice, nt_fsd
           integer (kind=int_kind) :: nt_fbri, nt_alvl, nt_vlvl, ntrcr
+          integer (kind=int_kind) :: nt_rhos, nt_rsnw, nt_smice, nt_smliq
     
           character(len=char_len_long), parameter  :: ice_ic='default'
           character(len=*),             parameter  :: subname='(set_state_var)'
@@ -1045,12 +1065,15 @@
           !-----------------------------------------------------------------
     
           call icepack_query_tracer_flags(tr_brine_out=tr_brine, tr_lvl_out=tr_lvl,    &
-            tr_fsd_out=tr_fsd)
+            tr_fsd_out=tr_fsd, tr_snow_out=tr_snow)
           call icepack_query_tracer_sizes(ntrcr_out=ntrcr)
           call icepack_query_tracer_indices( nt_Tsfc_out=nt_Tsfc, nt_qice_out=nt_qice, &
                nt_qsno_out=nt_qsno, nt_sice_out=nt_sice, nt_fsd_out=nt_fsd,            &
-               nt_fbri_out=nt_fbri, nt_alvl_out=nt_alvl, nt_vlvl_out=nt_vlvl)
-          call icepack_query_parameters(rhos_out=rhos, Lfresh_out=Lfresh, puny_out=puny)
+               nt_fbri_out=nt_fbri, nt_alvl_out=nt_alvl, nt_vlvl_out=nt_vlvl, &
+               nt_rsnw_out=nt_rsnw, nt_rhos_out=nt_rhos, &
+               nt_smice_out=nt_smice, nt_smliq_out=nt_smliq)
+          call icepack_query_parameters(rhos_out=rhos, Lfresh_out=Lfresh, puny_out=puny, &
+               rsnw_fall_out=rsnw_fall)
           call icepack_warnings_flush(ice_stderr)
           if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname,     &
              file=__FILE__,line= __LINE__)
@@ -1065,7 +1088,7 @@
                 aicen(i,n) = c0
                 vicen(i,n) = c0
                 vsnon(i,n) = c0
-                trcrn(i,nt_Tsfc,n) = Tf(i)  ! surface temperature
+                trcrn(i,nt_Tsfc,n) = T_air(i)  ! surface temperature
                 if (max_ntrcr >= 2) then
                    do it = 2, max_ntrcr
                       trcrn(i,it,n) = c0
@@ -1085,7 +1108,7 @@
              hinit(n) = c0
           enddo
 
-          ! For the moment we start we no sea ice
+          ! For the moment we start with no sea ice ?????
 
           if (ncat > 7) then
               hbar = c5
@@ -1116,32 +1139,39 @@
                    vicen(i,n) = hinit(n) * ainit(n) ! m
                    vsnon(i,n) = min(aicen(i,n)*hsno_init,p2*vicen(i,n))
                    ! tracers
-                   call icepack_init_trcr(Tair     = T_air(i),    &
-                                          Tf       = Tf(i),       &
-                                          Sprofile = salinz(i,:), &
-                                          Tprofile = Tmltz(i,:),  &
-                                          Tsfc     = Tsfc,        &
-                                          nilyr=nilyr, nslyr=nslyr, &
-                                          qin=qin(:), qsn=qsn(:))
+                   call icepack_init_enthalpy( &
+                        Tair     = T_air(i),     &
+                        Tf       = Tf(i),        &
+                        Sprofile = salinz(i,:),  &
+                        Tprofile = Tmltz(i,:),   &
+                        Tsfc     = Tsfc,         &
+                        qin      = qin(:),       &
+                        qsn      = qsn(:) )
           
                    ! floe size distribution
-                   if (tr_fsd) call icepack_init_fsd(nfsd=nfsd, ice_ic=ice_ic, &
-                                            floe_rad_c=floe_rad_c,                &
-                                            floe_binwidth=floe_binwidth,          &
-                                            afsd=trcrn(i,nt_fsd:nt_fsd+nfsd-1,n))
+                   if (tr_fsd) call icepack_init_fsd( ice_ic=ice_ic, afsd=trcrn(i,nt_fsd:nt_fsd+nfsd-1,n) )
                    ! surface temperature
-                   trcrn(i,nt_Tsfc,n) = -10.0_dbl_kind ! deg C
+                   trcrn(i,nt_Tsfc,n) = Tsfc ! deg C
                    ! ice enthalpy, salinity
                    do k = 1, nilyr
-                      trcrn(i,nt_qice+k-1,n) = -30000000.0_dbl_kind
+                      trcrn(i,nt_qice+k-1,n) = qin(k)
                       trcrn(i,nt_sice+k-1,n) = salinz(i,k)
                    enddo
                    ! snow enthalpy
                    do k = 1, nslyr
-                      trcrn(i,nt_qsno+k-1,n) = -rhos * Lfresh
-                   enddo               ! nslyr
+                      trcrn(i,nt_qsno+k-1,n) = qsn(k)
+                   enddo               
                    ! brine fraction
                    if (tr_brine) trcrn(i,nt_fbri,n) = c1
+                   ! snow radius, effective density, ice and liquid mass content
+                   if (tr_snow) then
+                     do k = 1, nslyr
+                        trcrn(i,nt_rsnw +k-1,n) = rsnw_fall
+                        trcrn(i,nt_rhos +k-1,n) = rhos
+                        trcrn(i,nt_smice+k-1,n) = rhos
+                        trcrn(i,nt_smliq+k-1,n) = c0
+                     enddo
+                   endif
                 enddo                  ! ncat
                 call icepack_warnings_flush(ice_stderr)
                 if (icepack_warnings_aborted()) call icedrv_system_abort(string=subname, &
@@ -1161,21 +1191,21 @@
                 trcr(i,it) = c0
              enddo
     
-             call icepack_aggregate(ncat=ncat,                            &
-                                    trcrn=trcrn(i,1:ntrcr,:),             &
-                                    aicen=aicen(i,:),                     &
-                                    vicen=vicen(i,:),                     &
-                                    vsnon=vsnon(i,:),                     &
-                                    trcr=trcr (i,1:ntrcr),                &
-                                    aice=aice (i),                        &
-                                    vice=vice (i),                        &
-                                    vsno=vsno (i),                        &
-                                    aice0=aice0(i),                       &
-                                    ntrcr=ntrcr,                          &
-                                    trcr_depend=trcr_depend(1:ntrcr),     &
-                                    trcr_base=trcr_base    (1:ntrcr,:),   &
-                                    n_trcr_strata=n_trcr_strata(1:ntrcr), &
-                                    nt_strata=nt_strata    (1:ntrcr,:))
+             call icepack_aggregate(                            &
+                  trcrn=trcrn(i,1:ntrcr,:),     &
+                  aicen=aicen(i,:),             &
+                  vicen=vicen(i,:),             &
+                  vsnon=vsnon(i,:),             &
+                  trcr=trcr (i,1:ntrcr),        &
+                  aice=aice (i),                &
+                  vice=vice (i),                &
+                  vsno=vsno (i),                &
+                  aice0=aice0(i),               &
+                  trcr_depend=trcr_depend(1:ntrcr),     &
+                  trcr_base=trcr_base    (1:ntrcr,:),   &
+                  n_trcr_strata=n_trcr_strata(1:ntrcr), &
+                  nt_strata=nt_strata    (1:ntrcr,:), &
+                  Tf = Tf(i) )
     
              aice_init(i) = aice(i)
     
