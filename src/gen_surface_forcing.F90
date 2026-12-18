@@ -65,6 +65,7 @@ MODULE g_sbf
 #if defined (__recom)
    public  sbc_ini_recom
    public  sbc_do_recom ! routine called each time step to provide a sbc fileds for REcoM
+   public  nm_hydrothermal_file, nm_hydrothermal_varname, make_clim_path
 #endif
    public  sbc_end  ! routine called after last time step
    public  RUNOFF_MAPPER
@@ -124,6 +125,9 @@ MODULE g_sbf
    character(len=MAX_PATH), save   :: nm_co2_data_file     ='MonthlyAtmCO2_gcb2021.nc'
 
    character(len=MAX_PATH), save   :: nm_sed_data_file     ='medusa_flux2fesom.nc'
+
+   character(len=MAX_PATH), save   :: nm_hydrothermal_file    ='he3flux_DeVries_Holzer_2021.nc'
+   character(len=MAX_PATH), save   :: nm_hydrothermal_varname ='he3flux'
 
 #endif
 
@@ -1723,7 +1727,8 @@ CONTAINS
       integer            :: iost  ! I/O status
 
       namelist /nam_rsbc/ fe_data_source, nm_fe_data_file, nm_aen_data_file, &
-                           nm_river_data_file, nm_erosion_data_file, nm_co2_data_file
+                           nm_river_data_file, nm_erosion_data_file, nm_co2_data_file, &
+                           nm_hydrothermal_file, nm_hydrothermal_varname
 
       ! OPEN and read namelist for SBC REcoM
       open( unit=nm_sbc_unit+1, file='namelist.recom', form='formatted', access='sequential', status='old', iostat=iost )

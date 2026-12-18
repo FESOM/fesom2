@@ -31,6 +31,9 @@ MODULE g_ic3d
            n_ic3d, idlist, filelist, varlist, tracer_init3d, &
            t_insitu, ic_extrap_det, ic_extrap_tol, &
            oce_perturb, lperturb, perturb_mode, perturb_method, perturb_seed, temp_perturb, salt_perturb
+#if defined (__recom)
+   public  ini_hydrothermal
+#endif
    private
 
 ! namelists
@@ -313,7 +316,7 @@ CONTAINS
       end if   
    END SUBROUTINE nc_ic3d_ini
 
-   SUBROUTINE getcoeffld(tracers, partit, mesh)
+   SUBROUTINE getcoeffld(tracers, partit, mesh, target_field)
       !!---------------------------------------------------------------------
       !!                    ***  ROUTINE getcoeffld ***
       !!              
@@ -326,7 +329,9 @@ CONTAINS
       IMPLICIT NONE      
       type(t_mesh),   intent(in),    target   :: mesh
       type(t_partit), intent(inout), target   :: partit 
-      type(t_tracer), intent(inout), target   :: tracers      
+      type(t_tracer), intent(inout), target, optional :: tracers
+      real(kind=WP),  intent(inout), target, optional :: target_field(:,:) ! result goes here instead of into the current tracer
+      real(kind=WP),  pointer                 :: fld(:,:)
       integer                                 :: iost !I/O status     
       integer                                 :: ncid      ! netcdf file id
       ! ID dimensions and variables:
@@ -350,7 +355,12 @@ CONTAINS
       ALLOCATE(ncdata(nc_Nlon,nc_Nlat,nc_Ndepth), data1d(nc_Ndepth))
       ncdata=0.0_WP
       data1d=0.0_WP
-      tracers%data(current_tracer)%values(:,:)=dummy
+      if (present(target_field)) then
+         fld => target_field
+      else
+         fld => tracers%data(current_tracer)%values
+      end if
+      fld(:,:)=dummy
       !open NETCDF file on 0 core     
       if (partit%mype==0) then
          iost = nf_open(filename,NF_NOWRITE,ncid)
@@ -486,10 +496,10 @@ CONTAINS
                             ! value of interpolated OB data on Z from model
                             cf_b  = d1 - cf_a * nc_depth(d_indx)
                             !!PS tracers%data(current_tracer)%values(k,ii) = -cf_a * Z_3d_n(k,ii) + cf_b
-                            tracers%data(current_tracer)%values(k,ii) = -cf_a * aux_z + cf_b
+                            fld(k,ii) = -cf_a * aux_z + cf_b
                         end if
                     elseif (d_indx==0) then
-                        tracers%data(current_tracer)%values(k,ii)=data1d(1)
+                        fld(k,ii)=data1d(1)
                     end if
                 enddo
             !___________________________________________________________________
@@ -509,10 +519,10 @@ CONTAINS
                             cf_a  = (d2 - d1)/ delta_d
                             ! value of interpolated OB data on Z from model
                             cf_b  = d1 - cf_a * nc_depth(d_indx)
-                            tracers%data(current_tracer)%values(k,ii) = -cf_a * mesh%Z_3d_n(k,ii) + cf_b
+                            fld(k,ii) = -cf_a * mesh%Z_3d_n(k,ii) + cf_b
                         end if
                     elseif (d_indx==0) then
-                        tracers%data(current_tracer)%values(k,ii)=data1d(1)
+                        fld(k,ii)=data1d(1)
                     end if
                 enddo
             end if ! --> if (use_cavity) then
@@ -520,8 +530,8 @@ CONTAINS
             ! CAVITY FIX: If bilinear interpolation fails (missing data), set fallback values
             ! This prevents NaN tracers when climatology has dummy values near cavity regions
             do k= ul1, nl1
-               if (.not. ieee_is_finite(tracers%data(current_tracer)%values(k,ii))) then
-                  tracers%data(current_tracer)%values(k,ii) = 0.0_WP
+               if (.not. ieee_is_finite(fld(k,ii))) then
+                  fld(k,ii) = 0.0_WP
                endif
             enddo
          end if ! --> if ( min(i,j)>0 ) then
@@ -793,6 +803,57 @@ CONTAINS
          end if
       end if
    END SUBROUTINE do_ic3d
+
+#if defined (__recom)
+   SUBROUTINE ini_hydrothermal(partit, mesh)
+      !!---------------------------------------------------------------------
+      !!                    ***  ROUTINE ini_hydrothermal ***
+      !!
+      !! ** Purpose : read the 3D mantle 3He flux (forcing file of the hydrothermal Fe input)
+      !!              and interpolate it on the model grid
+      !!----------------------------------------------------------------------
+      USE ieee_arithmetic
+      use recom_config, only: UseHydrothermalFe
+      use recom_glovar, only: hydrothermal_3he_flux
+      use g_sbf, only: nm_hydrothermal_file, nm_hydrothermal_varname, make_clim_path
+      IMPLICIT NONE
+      type(t_mesh),   intent(in),    target   :: mesh
+      type(t_partit), intent(inout), target   :: partit
+      integer                                 :: n, i
+      real(kind=WP), allocatable              :: he3flux(:,:)
+
+      if (.not. UseHydrothermalFe) return
+      if (partit%mype==0) write(*,*) "Reading 3d field of hydrothermal 3He flux"
+
+      ALLOCATE(he3flux(mesh%nl-1, partit%myDim_nod2d+partit%eDim_nod2D))
+      ALLOCATE(bilin_indx_i(partit%myDim_nod2d+partit%eDim_nod2D), bilin_indx_j(partit%myDim_nod2d+partit%eDim_nod2D))
+      filename = trim(make_clim_path(nm_hydrothermal_file))
+      varname  = trim(nm_hydrothermal_varname)
+      call nc_ic3d_ini(partit, mesh)
+      call getcoeffld(partit=partit, mesh=mesh, target_field=he3flux)
+      call nc_end
+      DEALLOCATE(bilin_indx_i, bilin_indx_j)
+      call extrap_nod(he3flux, partit, mesh)
+
+      !_________________________________________________________________________
+      ! set remaining dummy values and NaN from interpolation to 0.0_WP
+      do n=1, partit%myDim_nod2d + partit%eDim_nod2D
+         do i=1, mesh%nl-1
+            if (he3flux(i,n) > 0.9_WP*dummy .or. he3flux(i,n) < 0.0_WP &
+                .or. .not. ieee_is_finite(he3flux(i,n))) then
+               he3flux(i,n) = 0.0_WP
+            end if
+         end do
+         ! ensure cavity is zero
+         if (use_cavity) he3flux(1:mesh%ulevels_nod2D(n)-1,n)=0.0_WP
+         ! ensure bottom is zero
+         he3flux(mesh%nlevels_nod2D(n):mesh%nl-1,n)=0.0_WP
+      end do
+      hydrothermal_3he_flux = real(he3flux, kind(hydrothermal_3he_flux))
+      DEALLOCATE(he3flux)
+      if (partit%mype==0) write(*,*) "DONE:  hydrothermal 3He flux"
+   END SUBROUTINE ini_hydrothermal
+#endif
    
    SUBROUTINE do_perturb(tracers, partit, mesh)
         IMPLICIT NONE

@@ -8,6 +8,7 @@ module gen_forcing_init_module
     USE g_forcing_param
 #if defined(__recom)
 use g_sbf, only: sbc_ini_recom
+use g_ic3d, only: ini_hydrothermal
 #endif
 #if defined (__oasis)
   use cpl_driver, only : nrecv
@@ -37,6 +38,7 @@ type(t_partit), intent(inout), target :: partit
      call forcing_array_setup(partit, mesh)
 #if defined(__recom)
      call sbc_ini_recom(partit)         ! initialize forcing fields
+     call ini_hydrothermal(partit, mesh)
 #endif
 #if !defined(__oasis) && !defined(__yac)
      call sbc_ini(partit, mesh)         ! initialize forcing fields
