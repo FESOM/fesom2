@@ -13,6 +13,9 @@ MODULE io_RESTART
   use MOD_PARTIT
   use fortran_utils
   use mpi
+#if defined(__oasis)
+  use cpl_driver, only: nsend, cpl_send, cplsnd, o2a_count_nod, cpl_o2a_restart_read
+#endif
 #if defined(__icepack)
   use icedrv_main
 #endif 
@@ -322,6 +325,22 @@ subroutine ini_ocean_io(dynamics, tracers, partit, mesh)
   call oce_files%def_node_var('w', 'vertical velocity', 'm/s', dynamics%w, mesh, partit)
   call oce_files%def_node_var('w_expl', 'vertical velocity', 'm/s', dynamics%w_e, mesh, partit)
   call oce_files%def_node_var('w_impl', 'vertical velocity', 'm/s', dynamics%w_i, mesh, partit)
+#if defined(__oasis)
+  ! Ocean-to-atmosphere send: the sum of each field over the ocean steps since the
+  ! last put, and the number of those steps (cpl_oasis3mct_send). Without them the
+  ! first put after a restart is the instantaneous state instead of the mean over
+  ! the coupling interval (#1274). Optional: an older restart leaves both at zero.
+  ! Not allocated on the ranks that do not couple (REcoM tracer groups other than 0).
+  if (allocated(cplsnd)) then
+     do j=1, nsend
+        call oce_files%def_node_var_optional('cpl_sum_'//trim(cpl_send(j)), &
+             'ocean-to-atmosphere send '//trim(cpl_send(j))//', sum since the last put', 'none', &
+             cplsnd(:,j), mesh, partit)
+     end do
+     call oce_files%def_node_var_optional('cpl_sum_count', 'ocean steps summed in cpl_sum_*', 'none', &
+          o2a_count_nod, mesh, partit)
+  end if
+#endif
 end subroutine ini_ocean_io
 !
 !--------------------------------------------------------------------------------------------
@@ -360,6 +379,13 @@ subroutine ini_ice_io(ice, partit, mesh)
   call ice_files%def_node_var_optional('ice_albedo', 'ice albedo',    '-',   ice%atmcoupl%ice_alb, mesh, partit)
   call ice_files%def_node_var_optional('ice_temp', 'ice surface temperature',  'K',   ice%data(4)%values, mesh, partit)
 #endif /* (__oifs) */
+  ! Melt ponds carry over from step to step (ice_thermo_cpl) and set the ice albedo.
+  ! Without them the ponds restart from zero (#1274). The binary restart holds them.
+  if (ice%thermo%use_meltponds) then
+     call ice_files%def_node_var_optional('apnd', 'melt pond area fraction',     'frac', ice%thermo%apnd, mesh, partit)
+     call ice_files%def_node_var_optional('hpnd', 'melt pond depth',             'm',    ice%thermo%hpnd, mesh, partit)
+     call ice_files%def_node_var_optional('ipnd', 'melt pond ice lid thickness', 'm',    ice%thermo%ipnd, mesh, partit)
+  end if
 #if defined (__oasis)
   !---wiso-code
   if (lwiso) then
@@ -554,6 +580,9 @@ subroutine read_initial_conditions(which_readr, ice, dynamics, tracers, partit, 
 
 #if defined (__cvmix)
     if (mod(mix_scheme_nmb,10)==7) call apply_idemix2_restart()
+#endif
+#if defined(__oasis)
+    if (allocated(cplsnd)) call cpl_o2a_restart_read()
 #endif
 
   end if
