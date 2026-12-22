@@ -47,6 +47,7 @@
 !                   interface (sources minus sinks and REcoM's lower bounds; they
 !                   cannot be told apart without instrumenting REcoM itself)
 !   benthos_recom   change of the benthic pools in that call (decay)
+!   burial          permanent burial of the deposit in that call (use_burial)
 !   surface_bc      surface term as applied in diff_ver_part_impl_ale
 !   benthic_return  dtr_bf of diff_ver_recom_expl
 !   sinking         vert_sink of ver_sinking_recom
@@ -69,10 +70,10 @@ module fesom_conservation_module
     use MOD_TRACER
 #if defined(__recom)
     use recom_declarations, only: tracer_ids, is_riverinput, is_erosioninput
-    use recom_config,       only: use_MEDUSA, add_loopback, benthos_num
+    use recom_config,       only: use_MEDUSA, add_loopback, benthos_num, use_burial
     use recom_glovar,       only: tracers_info_type, GloCO2flux_seaicemask, virtual_dic, virtual_alk, &
                                   relax_alk, RiverDIC2D, RiverAlk2D, RiverDOC2D, ErosionTOC2D, &
-                                  virtual_dsi, RiverDSi2D, ErosionTSi2D, lb_flux, Benthos
+                                  virtual_dsi, RiverDSi2D, ErosionTSi2D, lb_flux, Benthos, GloBurial
 #endif
 
     implicit none
@@ -104,9 +105,10 @@ module fesom_conservation_module
     integer, parameter :: NB = 4
     character(len=6), parameter :: bname(NB) = ['DIC   ', 'Alk   ', 'carbon', 'Si    ']
     integer, parameter :: T_RECOM = 1, T_BENREC = 2, T_BC = 3, T_RETURN = 4, T_SINK = 5, &
-                          T_FLOOR = 6, T_DEPOSIT = 7, NTB = 7
+                          T_FLOOR = 6, T_DEPOSIT = 7, T_BURIAL = 8, NTB = 8
     character(len=16), parameter :: tname(NTB) = ['recom           ', 'benthos_recom   ', &
-        'surface_bc      ', 'benthic_return  ', 'sinking         ', 'seafloor        ', 'deposit         ']
+        'surface_bc      ', 'benthic_return  ', 'sinking         ', 'seafloor        ', 'deposit         ', &
+        'burial          ']
     integer, parameter :: C_AIRSEA = 1, C_VIRT = 2, C_RIVER = 3, C_EROS = 4, C_RESTORE = 5, &
                           C_LOOP = 6, NCB = 6
     character(len=16), parameter :: cname(NCB) = ['  airsea        ', '  virtual       ', &
@@ -597,7 +599,7 @@ subroutine conservation_recom(stage, info, tracers, partit, mesh)
     type(t_partit),          intent(inout), target :: partit
     type(t_mesh),            intent(in),    target :: mesh
     real(kind=WP_full), pointer :: p(:,:)
-    real(kind=WP_full) :: s, l(NB)
+    real(kind=WP_full) :: s, l(NB), b(NB), a
     integer :: k, tr, n, nz
 
     if (.not. started) then
@@ -638,7 +640,18 @@ subroutine conservation_recom(stage, info, tracers, partit, mesh)
         do n = 1, partit%myDim_nod2D
             l = l + (benthic_pools(n, mesh) - ben_r(:, n))
         end do
-        bterm(T_BENREC, :) = bterm(T_BENREC, :) + l
+        ! burial (use_burial) leaves the system: its own term, so that benthos_recom
+        ! stays the decay and return+decay keeps closing
+        b = 0.0_WP_full
+        if (use_burial) then
+            do n = 1, partit%myDim_nod2D
+                a = real(mesh%area(mesh%ulevels_nod2D(n), n), WP_full)*real(dt, WP_full)
+                b(3) = b(3) + real(GloBurial(n, 2), WP_full)*a
+                b(4) = b(4) + real(GloBurial(n, 3), WP_full)*a
+            end do
+        end if
+        bterm(T_BENREC, :) = bterm(T_BENREC, :) + (l + b)
+        bterm(T_BURIAL, :) = bterm(T_BURIAL, :) - b
     end if
 end subroutine conservation_recom
 !

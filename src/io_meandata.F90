@@ -1413,6 +1413,22 @@ CASE ('benCalc   ')
     if (use_REcoM) then
     call def_stream(mesh%nod2D,  partit%myDim_nod2D,   'benCalc','Benthos calcite','mmol', Benthos(:,4), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
     end if
+
+! REcoM permanent burial of the deposit (use_burial)
+CASE ('burN      ')
+    if (use_REcoM .and. use_burial) then
+    call def_stream(mesh%nod2D,  partit%myDim_nod2D,   'burN','Burial of benthic nitrogen','mmol/m2/s', GloBurial(:,1), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
+    end if
+
+CASE ('burC      ')
+    if (use_REcoM .and. use_burial) then
+    call def_stream(mesh%nod2D,  partit%myDim_nod2D,   'burC','Burial of benthic organic carbon','mmol/m2/s', GloBurial(:,2), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
+    end if
+
+CASE ('burSi     ')
+    if (use_REcoM .and. use_burial) then
+    call def_stream(mesh%nod2D,  partit%myDim_nod2D,   'burSi','Burial of benthic silica','mmol/m2/s', GloBurial(:,3), io_list(i)%freq, io_list(i)%unit, io_list(i)%precision, partit, mesh)
+    end if
 ! CMIP7 REcoM diagnostics (need Diags): flux into the benthos (froc, fric, exp*ob), Si uptake (intpbsi), Fe scavenging (frfe)
 ! CMIP7 REcoM state diagnostics (need Diags): dpo2, o2min, intdic, intdoc, intpoc
 CASE ('dpO2s     ')

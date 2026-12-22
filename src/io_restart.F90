@@ -400,6 +400,14 @@ subroutine ini_bio_io(tracers, partit, mesh)
     call bio_files%def_node_var('BenC',    'Benthos Carbon',   'mmol/m3',   Benthos(:,2), mesh, partit)
     call bio_files%def_node_var('BenSi',   'Benthos Silicate', 'mmol/m3',   Benthos(:,3), mesh, partit)
     call bio_files%def_node_var('BenCalc', 'Benthos Calcite',  'mmol/m3',   Benthos(:,4), mesh, partit)
+    ! REcoM burial (use_burial): the benthos after the last REcoM call; the deposit of the
+    ! next step is Benthos - BenPrev. Optional: without it the first step buries nothing.
+    if (use_burial) then
+      call bio_files%def_node_var_optional('BenPrevN',    'Benthos Nitrogen after the last REcoM call', 'mmol/m2', BenPrev(:,1), mesh, partit)
+      call bio_files%def_node_var_optional('BenPrevC',    'Benthos Carbon after the last REcoM call',   'mmol/m2', BenPrev(:,2), mesh, partit)
+      call bio_files%def_node_var_optional('BenPrevSi',   'Benthos Silicate after the last REcoM call', 'mmol/m2', BenPrev(:,3), mesh, partit)
+      call bio_files%def_node_var_optional('BenPrevCalc', 'Benthos Calcite after the last REcoM call',  'mmol/m2', BenPrev(:,4), mesh, partit)
+    end if
     call bio_files%def_node_var('HPlus',   'Conc. of H-plus ions in the surface water', 'mol/kg',   GloHplus, mesh, partit)
     ! The 3D carbonate chemistry is updated only every 7 or 30 days (REcoM's
     ! calculate_carbonate_chemistry) and used in between. Optional: without it REcoM
