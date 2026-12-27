@@ -4197,12 +4197,16 @@ END SUBROUTINE sbc_do_recom
         implicit none
         character(len=:),allocatable :: lowercase, aux_string
         character(len=*)             :: string 
-        character(len=48)            :: aux_string_end=''
+        character(len=48)            :: aux_string_end
         character(len=26)            :: cap  ='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
         character(len=38)            :: small='abcdefghijklmnopqrstuvwxyz1234567890_'
         character(len=2)             :: replace='- '
         integer                      :: i, i1 ,pos_c, pos_s, pos_r
         i1 = 0
+        ! blank the output buffer on every call: with an initialiser in the declaration it was
+        ! implicitly SAVEd, so a shorter string kept the tail of the previous, longer one
+        ! (e.g. 'gregorian' after 'proleptic_gregorian' became 'gregorian_gregorian')
+        aux_string_end = ''
         aux_string = trim(string)
         do i=1,len_trim(aux_string)
             pos_c = index(cap,string(i:i))
