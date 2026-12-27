@@ -93,7 +93,14 @@ module cpl_driver
   ! JPRO regardless of the model kind JPRB. cplsnd stays at WP (it accumulates model
   ! fields); the WP->WP_full conversion happens on assignment to exfld.
   REAL(kind=WP_full), POINTER                     :: exfld(:)          ! buffer for receiving global exchange fields
-  real(kind=WP), allocatable, dimension(:,:)      :: cplsnd
+  ! Sum of each ocean-to-atmosphere field over the ocean steps since the last put,
+  ! (node, field), and the number of those steps. The put sends cplsnd/o2a_call_count,
+  ! so both are state across a restart: io_restart writes cplsnd field by field and
+  ! the count as o2a_count_nod, a node field that holds o2a_call_count everywhere
+  ! (#1274).
+  real(kind=WP), allocatable, target, dimension(:,:) :: cplsnd
+  real(kind=WP), allocatable, target, dimension(:)   :: o2a_count_nod
+  public :: cplsnd, o2a_count_nod, cpl_o2a_restart_read
 
 
   integer, dimension(1,3)    :: iextent    
@@ -850,10 +857,12 @@ include "node_contour_boundary.h"
 
    ! WAS VOM FOLGENDEN BRAUCHE ICH NOCH ??? 
 
-   allocate(cplsnd(nsend, partit%myDim_nod2D+partit%eDim_nod2D))
+   allocate(cplsnd(partit%myDim_nod2D+partit%eDim_nod2D, nsend))
+   allocate(o2a_count_nod(partit%myDim_nod2D+partit%eDim_nod2D))
    allocate(exfld(partit%myDim_nod2D))
    cplsnd=0.
    o2a_call_count=0
+   o2a_count_nod=0.
 
    CALL MPI_BARRIER(partit%MPI_COMM_FESOM, ierror)
    if (partit%mype .eq. 0) then 
@@ -863,6 +872,23 @@ include "node_contour_boundary.h"
   end subroutine cpl_oasis3mct_define_unstr
 
   ! ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+  ! ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+  ! ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+  !> After a NetCDF restart was read: take the step count of the restored send
+  !> sums from o2a_count_nod. A restart without them (written before #1274) leaves
+  !> both at zero, and the first put after it is the instantaneous state, as before.
+  subroutine cpl_o2a_restart_read()
+    implicit none
+    o2a_call_count = 0
+    if (size(o2a_count_nod) > 0) o2a_call_count = nint(maxval(o2a_count_nod))
+    if (o2a_call_count <= 0) then
+       cplsnd = 0.
+       o2a_call_count = 0
+       o2a_count_nod = 0.
+    end if
+  end subroutine cpl_o2a_restart_read
+
   ! ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
   ! ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
@@ -900,11 +926,13 @@ include "node_contour_boundary.h"
     t1=MPI_Wtime()
     action = .false.
 
-    if (ind==1) o2a_call_count=o2a_call_count+1
-    cplsnd(ind, :)=cplsnd(ind, :)+data_array
-    ! call do_oce_2_atm(cplsnd(ind, :)/real(o2a_call_count), atm_fld, 1)
+    if (ind==1) then
+       o2a_call_count=o2a_call_count+1
+       o2a_count_nod=real(o2a_call_count, WP)
+    end if
+    cplsnd(:, ind)=cplsnd(:, ind)+data_array
 
-    exfld = cplsnd(ind, 1:partit%myDim_nod2D)/real(o2a_call_count)
+    exfld = cplsnd(1:partit%myDim_nod2D, ind)/real(o2a_call_count)
 
     t2=MPI_Wtime()
 #ifdef VERBOSE
@@ -916,10 +944,15 @@ include "node_contour_boundary.h"
     ! Fields put before the last one of a coupling group return OASIS_Waitgroup;
     ! they are buffered and transmitted together with the last one.
     action=(info==OASIS_Sent .OR. info==OASIS_SentOut .OR. info==OASIS_Waitgroup)
-    if (action) then
+    ! The sums restart once OASIS has taken the mean. That includes the last put of a
+    ! run with a lag, which OASIS writes to its restart file instead of sending
+    ! (ToRest): without it the sums would carry that put into the FESOM restart and
+    ! count it a second time after the restart (#1274).
+    if (action .OR. info==OASIS_ToRest .OR. info==OASIS_ToRestOut) then
        if (ind==nsend) then
           cplsnd=0.
           o2a_call_count=0
+          o2a_count_nod=0.
        end if
     end if
     t3=MPI_Wtime()
