@@ -44,16 +44,19 @@ module cmor_variables_diag
   real(kind=WP), save :: siextentn, siextents            ! Sea ice extent north/south [10^12 m^2]
   real(kind=WP), save :: sivoln, sivols                  ! Sea ice volume north/south [10^9 m^3]
 
-  ! Accumulators for FESOM-side time-averaging before XIOS send (reset each output period)
+  ! Accumulators for FESOM-side time-averaging before XIOS send (reset each output period).
+  ! WP_full like the sums over the mesh in compute_cmor_diag: in a single-precision
+  ! build a sum over millions of cells or a month of time steps is larger than its next
+  ! terms by more than real32 can hold, and soga stood still for decades and then jumped.
   integer,       save :: n_cmor_acc    = 0
-  real(kind=WP), save :: soga_acc      = 0.0_WP
-  real(kind=WP), save :: thetaoga_acc  = 0.0_WP
-  real(kind=WP), save :: siarean_acc   = 0.0_WP
-  real(kind=WP), save :: siareas_acc   = 0.0_WP
-  real(kind=WP), save :: siextentn_acc = 0.0_WP
-  real(kind=WP), save :: siextents_acc = 0.0_WP
-  real(kind=WP), save :: sivoln_acc    = 0.0_WP
-  real(kind=WP), save :: sivols_acc    = 0.0_WP
+  real(kind=WP_full), save :: soga_acc      = 0.0_WP_full
+  real(kind=WP_full), save :: thetaoga_acc  = 0.0_WP_full
+  real(kind=WP_full), save :: siarean_acc   = 0.0_WP_full
+  real(kind=WP_full), save :: siareas_acc   = 0.0_WP_full
+  real(kind=WP_full), save :: siextentn_acc = 0.0_WP_full
+  real(kind=WP_full), save :: siextents_acc = 0.0_WP_full
+  real(kind=WP_full), save :: sivoln_acc    = 0.0_WP_full
+  real(kind=WP_full), save :: sivols_acc    = 0.0_WP_full
 
   ! New CMOR diagnostic variables
   real(kind=WP), save, allocatable :: osalttend(:)          ! Salinity tendency [psu*m/s] - 2D column-integrated
@@ -93,7 +96,7 @@ contains
     type(t_partit), intent(inout), target :: partit
     type(t_mesh),   intent(in),    target :: mesh
     integer :: n2, k, ierr
-    real(kind=WP) :: volo_local
+    real(kind=WP_full) :: volo_local, volo_sum
 
     if (partit%mype == 0) then
         write(*,*) '____________________________________________________________'
@@ -104,13 +107,14 @@ contains
     ! FESOM 2: loop over (level, nod2D), not nod3D
     ! Use areasvol which accounts for ice shelf cavities (uses bottom face area
     ! for first wet cell under cavity instead of top face)
-    volo_local = 0.0_WP
+    volo_local = 0.0_WP_full
     do n2 = 1, partit%myDim_nod2D
        do k = mesh%ulevels_nod2D(n2), mesh%nlevels_nod2D(n2)-1
-          volo_local = volo_local + mesh%areasvol(k, n2) * mesh%hnode(k, n2)
+          volo_local = volo_local + real(mesh%areasvol(k, n2), WP_full) * mesh%hnode(k, n2)
        end do
     end do
-    call MPI_AllREDUCE(volo_local, volo, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(volo_local, volo_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    volo = real(volo_sum, WP)
   
     ! Allocate 2D arrays (indexed by nod2D)
     allocate(opottemptend(partit%myDim_nod2D))
@@ -153,14 +157,14 @@ contains
     cmor_del_ttf_adv_salt = 0.0_WP
 
     n_cmor_acc    = 0
-    soga_acc      = 0.0_WP
-    thetaoga_acc  = 0.0_WP
-    siarean_acc   = 0.0_WP
-    siareas_acc   = 0.0_WP
-    siextentn_acc = 0.0_WP
-    siextents_acc = 0.0_WP
-    sivoln_acc    = 0.0_WP
-    sivols_acc    = 0.0_WP
+    soga_acc      = 0.0_WP_full
+    thetaoga_acc  = 0.0_WP_full
+    siarean_acc   = 0.0_WP_full
+    siareas_acc   = 0.0_WP_full
+    siextentn_acc = 0.0_WP_full
+    siextents_acc = 0.0_WP_full
+    sivoln_acc    = 0.0_WP_full
+    sivols_acc    = 0.0_WP_full
 
     initialized = .true.
     first_call = .true.
@@ -187,6 +191,9 @@ contains
 
     integer :: n2, k, ierr, ku, kl
     real(kind=WP) :: z_up, z_lo, dens_val, dz
+    ! sums over the mesh, always double
+    real(kind=WP_full) :: volo_sum, soga_sum, thetaoga_sum, vol
+    real(kind=WP_full) :: siarean_sum, siareas_sum, siextentn_sum, siextents_sum, sivoln_sum, sivols_sum
     real(kind=WP), dimension(:,:), pointer :: temp, salt
     real(kind=WP), dimension(:),   pointer :: eta_n
     
@@ -300,21 +307,23 @@ contains
     ! Use areasvol for proper cavity handling
     !=================================================================
     ! volo is recomputed with the current layer thicknesses, like the numerators
-    soga = 0.0_WP
-    thetaoga = 0.0_WP
-    volo = 0.0_WP
+    soga_sum = 0.0_WP_full
+    thetaoga_sum = 0.0_WP_full
+    volo_sum = 0.0_WP_full
     do n2 = 1, partit%myDim_nod2D
         do k = mesh%ulevels_nod2D(n2), mesh%nlevels_nod2D(n2)-1
-            soga = soga + salt(k, n2) * mesh%areasvol(k, n2) * mesh%hnode(k, n2)
-            thetaoga = thetaoga + temp(k, n2) * mesh%areasvol(k, n2) * mesh%hnode(k, n2)
-            volo = volo + mesh%areasvol(k, n2) * mesh%hnode(k, n2)
+            vol = real(mesh%areasvol(k, n2), WP_full) * mesh%hnode(k, n2)
+            soga_sum = soga_sum + salt(k, n2) * vol
+            thetaoga_sum = thetaoga_sum + temp(k, n2) * vol
+            volo_sum = volo_sum + vol
         end do
     end do
-    call MPI_AllREDUCE(MPI_IN_PLACE, volo, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, soga, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, thetaoga, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    soga = soga / volo
-    thetaoga = thetaoga / volo
+    call MPI_AllREDUCE(MPI_IN_PLACE, volo_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, soga_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, thetaoga_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    soga_sum = soga_sum / volo_sum
+    thetaoga_sum = thetaoga_sum / volo_sum
+    volo = real(volo_sum, WP)
   
     !=================================================================
     ! Compute sea surface temperature and salinity
@@ -329,46 +338,46 @@ contains
     !=================================================================
     ! Compute sea ice diagnostics
     !=================================================================
-    siarean = 0.0_WP
-    siareas = 0.0_WP
-    siextentn = 0.0_WP
-    siextents = 0.0_WP
-    sivoln = 0.0_WP
-    sivols = 0.0_WP
+    siarean_sum = 0.0_WP_full
+    siareas_sum = 0.0_WP_full
+    siextentn_sum = 0.0_WP_full
+    siextents_sum = 0.0_WP_full
+    sivoln_sum = 0.0_WP_full
+    sivols_sum = 0.0_WP_full
     
     do n2 = 1, partit%myDim_nod2D
         ! geographical latitude; coord_nod2D is on the rotated grid
         if (mesh%geo_coord_nod2D(2, n2) > 0.0_WP) then
             ! Northern hemisphere
-            siarean = siarean + ice%data(1)%values(n2) * mesh%area(1, n2)
+            siarean_sum = siarean_sum + real(ice%data(1)%values(n2), WP_full) * mesh%area(1, n2)
             if (ice%data(1)%values(n2) >= 0.15_WP) then
-                siextentn = siextentn + mesh%area(1, n2)
+                siextentn_sum = siextentn_sum + mesh%area(1, n2)
             end if
-            sivoln = sivoln + ice%data(2)%values(n2) * mesh%area(1, n2)
+            sivoln_sum = sivoln_sum + real(ice%data(2)%values(n2), WP_full) * mesh%area(1, n2)
         else
             ! Southern hemisphere
-            siareas = siareas + ice%data(1)%values(n2) * mesh%area(1, n2)
+            siareas_sum = siareas_sum + real(ice%data(1)%values(n2), WP_full) * mesh%area(1, n2)
             if (ice%data(1)%values(n2) >= 0.15_WP) then
-                siextents = siextents + mesh%area(1, n2)
+                siextents_sum = siextents_sum + mesh%area(1, n2)
             end if
-            sivols = sivols + ice%data(2)%values(n2) * mesh%area(1, n2)
+            sivols_sum = sivols_sum + real(ice%data(2)%values(n2), WP_full) * mesh%area(1, n2)
         end if
     end do
     
-    call MPI_AllREDUCE(MPI_IN_PLACE, siarean, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, siareas, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, siextentn, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, siextents, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, sivoln, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
-    call MPI_AllREDUCE(MPI_IN_PLACE, sivols, 1, MPI_WP, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, siarean_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, siareas_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, siextentn_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, siextents_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, sivoln_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
+    call MPI_AllREDUCE(MPI_IN_PLACE, sivols_sum, 1, MPI_WP_FULL, MPI_SUM, partit%MPI_COMM_FESOM, ierr)
     
     ! Convert to proper units
-    siarean = siarean / 1.0e12_WP      ! to 10^12 m^2
-    siareas = siareas / 1.0e12_WP      ! to 10^12 m^2
-    siextentn = siextentn / 1.0e12_WP  ! to 10^12 m^2
-    siextents = siextents / 1.0e12_WP  ! to 10^12 m^2
-    sivoln = sivoln / 1.0e9_WP         ! to 10^9 m^3
-    sivols = sivols / 1.0e9_WP         ! to 10^9 m^3
+    siarean_sum = siarean_sum / 1.0e12_WP_full      ! to 10^12 m^2
+    siareas_sum = siareas_sum / 1.0e12_WP_full      ! to 10^12 m^2
+    siextentn_sum = siextentn_sum / 1.0e12_WP_full  ! to 10^12 m^2
+    siextents_sum = siextents_sum / 1.0e12_WP_full  ! to 10^12 m^2
+    sivoln_sum = sivoln_sum / 1.0e9_WP_full         ! to 10^9 m^3
+    sivols_sum = sivols_sum / 1.0e9_WP_full         ! to 10^9 m^3
 
     ! NOTE: XIOS send for these scalars happens in fesom_module.F90 right
     ! after compute_diagnostics returns. Placing it here would create a
@@ -380,22 +389,22 @@ contains
     ! from fesom_module.F90 via monthly_event (calendar-based, independent of
     ! XIOS field name configuration).
     n_cmor_acc    = n_cmor_acc    + 1
-    soga_acc      = soga_acc      + soga
-    thetaoga_acc  = thetaoga_acc  + thetaoga
-    siarean_acc   = siarean_acc   + siarean
-    siareas_acc   = siareas_acc   + siareas
-    siextentn_acc = siextentn_acc + siextentn
-    siextents_acc = siextents_acc + siextents
-    sivoln_acc    = sivoln_acc    + sivoln
-    sivols_acc    = sivols_acc    + sivols
-    soga      = soga_acc      / n_cmor_acc
-    thetaoga  = thetaoga_acc  / n_cmor_acc
-    siarean   = siarean_acc   / n_cmor_acc
-    siareas   = siareas_acc   / n_cmor_acc
-    siextentn = siextentn_acc / n_cmor_acc
-    siextents = siextents_acc / n_cmor_acc
-    sivoln    = sivoln_acc    / n_cmor_acc
-    sivols    = sivols_acc    / n_cmor_acc
+    soga_acc      = soga_acc      + soga_sum
+    thetaoga_acc  = thetaoga_acc  + thetaoga_sum
+    siarean_acc   = siarean_acc   + siarean_sum
+    siareas_acc   = siareas_acc   + siareas_sum
+    siextentn_acc = siextentn_acc + siextentn_sum
+    siextents_acc = siextents_acc + siextents_sum
+    sivoln_acc    = sivoln_acc    + sivoln_sum
+    sivols_acc    = sivols_acc    + sivols_sum
+    soga      = real(soga_acc      / n_cmor_acc, WP)
+    thetaoga  = real(thetaoga_acc  / n_cmor_acc, WP)
+    siarean   = real(siarean_acc   / n_cmor_acc, WP)
+    siareas   = real(siareas_acc   / n_cmor_acc, WP)
+    siextentn = real(siextentn_acc / n_cmor_acc, WP)
+    siextents = real(siextents_acc / n_cmor_acc, WP)
+    sivoln    = real(sivoln_acc    / n_cmor_acc, WP)
+    sivols    = real(sivols_acc    / n_cmor_acc, WP)
 
     if (ldiag_cmor_trflx_int) call compute_cmor_trflx_int(tracers, dynamics, partit, mesh)
 
@@ -516,14 +525,14 @@ contains
   ! of XIOS field name configuration.
   subroutine reset_cmor_acc()
     n_cmor_acc    = 0
-    soga_acc      = 0.0_WP
-    thetaoga_acc  = 0.0_WP
-    siarean_acc   = 0.0_WP
-    siareas_acc   = 0.0_WP
-    siextentn_acc = 0.0_WP
-    siextents_acc = 0.0_WP
-    sivoln_acc    = 0.0_WP
-    sivols_acc    = 0.0_WP
+    soga_acc      = 0.0_WP_full
+    thetaoga_acc  = 0.0_WP_full
+    siarean_acc   = 0.0_WP_full
+    siareas_acc   = 0.0_WP_full
+    siextentn_acc = 0.0_WP_full
+    siextents_acc = 0.0_WP_full
+    sivoln_acc    = 0.0_WP_full
+    sivols_acc    = 0.0_WP_full
   end subroutine reset_cmor_acc
 
 end module cmor_variables_diag
